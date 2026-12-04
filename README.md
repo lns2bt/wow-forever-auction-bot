@@ -22,15 +22,21 @@
 | `view` | `Chart and summary` (default) or `Summary only`. |
 | `private` | Show the result only to you. Replies are public by default. |
 
-The card follows the Auction House website's quote header: item and market activity on the left, the latest lowest ask, next ask, gap and vendor bid on the right. It also shows listed supply and the number of inferred sales in 24 hours. Prices use `g`, `s`, and `c` for gold, silver, and copper (for example, `2g 65s 97c`). The trend compares the first and last available asks in the selected period. Gaps in the line chart represent missing asks or snapshots.
+The reply is one compact card, rendered at 2× resolution so it stays sharp in Discord's embed width. The header shows the item icon and quality-colored name, market activity, the latest lowest ask, and the trend over the selected period. Below it, the chart shows the lowest ask with the current price tagged on the axis, followed by one line with the next ask (and its gap), vendor price, listed supply, and inferred 24-hour sales. With `quantity`, a last line shows the total and average unit cost. Prices use `g`, `s`, and `c` for gold, silver, and copper (for example, `2g 65s 97c`). The trend compares the first and last available asks in the selected period. Gaps in the line chart represent missing asks or snapshots; delisted items keep their history but get no current price tag.
 
-The Discord embed shows the linked item name, with the current price and period trend on one line. The item icon, colored prices, and chart appear below in the market card. `Summary only` keeps the compact quote header and drops the chart. The card uses [Inter](https://rsms.me/inter/), distributed under the [SIL Open Font License](auction_bot/fonts/OFL.txt).
+The Discord embed only adds the trend color and the snapshot time, so nothing on the card is repeated as text. **Explore** and an **Auction House** link sit below the card. `Summary only` keeps the header and quote line and drops the chart. The card's alt text lists all values for screen readers. The card uses [Inter](https://rsms.me/inter/), distributed under the [SIL Open Font License](auction_bot/fonts/OFL.txt).
 
-Select **Explore** on a shared reply to open a private preview. In that preview, choose **24h**, **7d**, **14d**, **30d**, or **Market details** from one menu. Changing views updates the same private message and leaves the shared reply in place. **Market details** shows the median of the hourly lowest asks for the selected period, how the current ask compares, the listed supply, and inferred 24-hour sales.
+If a name matches more than one item, the reply offers a menu of up to 25 matches. Only the member who ran `/price` can use it, and the chosen item replaces the menu in the same message without using another lookup.
+
+Select **Explore** on a shared reply to open a private preview. In that preview, choose **Chart · 24h**, **7d**, **14d**, **30d**, or **Market details** from one menu. Changing views updates the same private message and leaves the shared reply in place. **Market details** shows the median of the hourly lowest asks for the selected period, how the current ask compares, the listed supply, and inferred 24-hour sales.
 
 Prices are per unit unless a total is shown. The order book exposes up to 60 price levels; if they cannot cover the requested quantity, the bot reports the shortfall instead of extrapolating. These are listing prices at the source snapshot, not sale prices or guaranteed fills.
 
-Each member can submit **6 `/price` lookups per server in a rolling hour**, shared across channels. The bot replies privately with the next available time when the limit is reached. Autocomplete, Explore, and Market details do not count.
+Each member can submit **6 `/price` lookups per server in a rolling hour**, shared across channels. The card's footer shows how many lookups the member has left (for example, `4/6 lookups left`). When the limit is reached, the bot replies privately with the next available time. Autocomplete, Explore, Market details, and choosing from the item menu do not count.
+
+Error and limit replies come with a short sarcastic one-liner, followed by the actual instruction as small text. A few searches for items that will never be on the Auction House also get an answer of their own.
+
+The bot speaks English. Members whose Discord language is German see the command descriptions, private replies, and the footer in German; the card itself stays English for everyone in the channel.
 
 ## Set channel access in Discord
 
@@ -59,7 +65,7 @@ Leave `DISCORD_CHANNEL_ID` unset (or set the server's `DISCORD_GUILDS` entry to 
    uv run --locked --env-file .env python -m auction_bot.register
    ```
 
-   This creates or updates `/price` in that server. The token is only used for registration; the deployed handler does not need it. Re-run the command when the slash-command options change.
+   This creates or updates `/price` in that server. The token is only used for registration; the deployed handler does not need it. Re-run the command when the slash-command options or their translations change.
 6. **Try the test server.** Use `/price item:Linen Cloth` and `/price item:2589 quantity:20 private:True`. The app can answer commands even if its Discord presence shows as offline.
 
 ### Add another Discord server

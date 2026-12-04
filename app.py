@@ -9,10 +9,11 @@ import aiohttp
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from vercel.cache import AsyncRuntimeCache, RuntimeCacheError
 
-from auction_bot.commands import PriceRequest
+from auction_bot.commands import PICK_CONTROL_PREFIX, PriceRequest, parse_pick
 from auction_bot.discord_http import EPHEMERAL, DiscordConfig, parse_discord_id, private_reply
 from auction_bot.market import MarketClient, MarketError
-from auction_bot.pricing import complete_price
+from auction_bot.messages import joke_reply, text
+from auction_bot.pricing import ReplyContext, complete_price
 from auction_bot.quota import PRICE_LIMIT, PriceQuota
 
 PING = 1
@@ -85,46 +86,68 @@ async def interactions(request: Request, background: BackgroundTasks) -> dict:
             choices = await price_choices(options, state.market, background)
         return {"type": AUTOCOMPLETE_RESULT, "data": {"choices": choices}}
 
+    locale = payload.get("locale")
     if not allowed_guild:
-        return private_reply("`/price` is not enabled on this server.")
+        return private_reply(text("not_enabled", locale))
     if not allowed:
-        return private_reply(f"Use `/price` in <#{config.guild_channels[guild_id]}>.")
+        hint = text("wrong_channel_hint", locale, channel=config.guild_channels[guild_id])
+        return private_reply(joke_reply("wrong_channel", hint, locale))
     if interaction_type == APPLICATION_COMMAND and data.get("name") != "price":
         return private_reply("Unknown command.")
 
+    custom_id = data.get("custom_id")
+    picking = (
+        interaction_type == MESSAGE_COMPONENT
+        and isinstance(custom_id, str)
+        and custom_id.startswith(PICK_CONTROL_PREFIX + ":")
+    )
+    context = ReplyContext(locale=locale if isinstance(locale, str) else None)
     try:
         token = payload["token"]
         if not isinstance(token, str) or not token:
             raise ValueError("Missing interaction token.")
-        if interaction_type == MESSAGE_COMPONENT:
+        member_id = parse_discord_id(payload["member"]["user"]["id"], "Member ID")
+        context = ReplyContext(locale=context.locale, owner=member_id)
+        if picking:
+            price_request, owner = parse_pick(data)
+            if owner != member_id:
+                return private_reply(
+                    joke_reply("not_your_menu", text("not_your_menu_hint", locale), locale)
+                )
+        elif interaction_type == MESSAGE_COMPONENT:
             price_request = PriceRequest.from_component(data)
         else:
             price_request = PriceRequest.from_options(options)
-            member_id = parse_discord_id(payload["member"]["user"]["id"], "Member ID")
             interaction_id = parse_discord_id(payload["id"], "Interaction ID")
     except (KeyError, TypeError):
-        return private_reply("Invalid command options.")
+        return private_reply(text("invalid_options", locale))
     except ValueError as exc:
         if interaction_type == MESSAGE_COMPONENT:
-            return private_reply("This price control is unavailable. Run `/price` again.")
+            return private_reply(
+                joke_reply("stale_control", text("stale_control_hint", locale), locale)
+            )
         return private_reply(str(exc))
 
     if interaction_type == APPLICATION_COMMAND:
         try:
-            retry_at = await state.price_quota.consume(
+            admitted, status = await state.price_quota.consume(
                 config.application_id, guild_id, member_id, interaction_id
             )
         except (RuntimeCacheError, TimeoutError) as exc:
             log.warning("Price quota check failed: %s", type(exc).__name__)
-            return private_reply("Could not check the `/price` limit. Try again shortly.")
-        if retry_at is not None:
-            return private_reply(
-                f"You've reached the limit of {PRICE_LIMIT} `/price` requests per hour. "
-                f"Try again <t:{retry_at}:R>."
-            )
+            return private_reply(text("quota_check_failed", locale))
+        if not admitted:
+            hint = text("quota_hint", locale, retry_at=status.retry_at, limit=PRICE_LIMIT)
+            return private_reply(joke_reply("quota", hint, locale))
+        context = ReplyContext(locale=context.locale, owner=member_id, quota=status)
 
     # Starlette sends the ACK before running this task in the same function invocation.
-    background.add_task(complete_price, price_request, state.market, state.session, config, token)
+    background.add_task(
+        complete_price, price_request, state.market, state.session, config, token, context
+    )
+    if picking:
+        # Replace the item menu with the price card in the same message.
+        return {"type": DEFERRED_UPDATE}
     if (
         interaction_type == MESSAGE_COMPONENT
         and (payload.get("message") or {}).get("flags", 0) & EPHEMERAL

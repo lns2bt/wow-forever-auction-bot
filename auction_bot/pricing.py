@@ -1,11 +1,13 @@
 import asyncio
 import logging
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from statistics import median
 
 import aiohttp
 
 from .card import (
+    StackCost,
     item_details,
     money_text,
     relative_change,
@@ -13,24 +15,33 @@ from .card import (
     sales_lines,
     trend_label,
 )
-from .commands import PriceRequest, price_controls
+from .commands import MAX_PICK_OPTIONS, PriceRequest, item_url, pick_menu, price_controls
 from .discord_http import DiscordConfig, ReplyImage, edit_reply
 from .market import (
     HOUR_MS,
-    MARKET_KEY,
     MARKET_NAME,
-    ORIGIN,
     PERIODS,
     ItemHistory,
     MarketClient,
     MarketError,
     search_key,
 )
+from .messages import joke_reply, search_egg, text
+from .quota import PRICE_LIMIT, QuotaStatus
 
 log = logging.getLogger(__name__)
 GOLD = 0xF5C563
 GREEN = 0x5DCE91
 RED = 0xF17079
+
+
+@dataclass(frozen=True)
+class ReplyContext:
+    """Who asked and how: the member's Discord locale, ID and remaining lookups."""
+
+    locale: str | None = None
+    owner: str | None = None
+    quota: QuotaStatus | None = None
 
 
 async def complete_price(
@@ -39,24 +50,30 @@ async def complete_price(
     session: aiohttp.ClientSession,
     config: DiscordConfig,
     token: str,
+    context: ReplyContext | None = None,
 ) -> None:
+    context = context or ReplyContext()
+    locale = context.locale
     try:
-        message, image = await make_price_reply(request, market)
+        message, image = await make_price_reply(request, market, context)
     except MarketError:
-        message, image = (
-            {"content": "Auction House is temporarily unavailable. Try again shortly."},
-            None,
-        )
+        hint = text("market_down_hint", locale)
+        message, image = {"content": joke_reply("market_down", hint, locale)}, None
     except Exception:
         log.exception("Could not build the price reply")
-        message, image = {"content": "Could not build the price reply. Try again shortly."}, None
+        message, image = (
+            {"content": joke_reply("broken", text("broken_hint", locale), locale)},
+            None,
+        )
 
     await edit_reply(session, config.application_id, token, message, image)
 
 
 async def make_price_reply(
-    request: PriceRequest, market: MarketClient
+    request: PriceRequest, market: MarketClient, context: ReplyContext | None = None
 ) -> tuple[dict, ReplyImage | None]:
+    context = context or ReplyContext()
+    locale = context.locale
     item_id = request.item_id
     if item_id is None:
         matches = await market.search(request.item)
@@ -64,17 +81,18 @@ async def make_price_reply(
         exact = [match for match in matches if search_key(match.name) == needle]
         candidates = exact or matches
         if not candidates:
-            return {"content": "No match in the market's English item names. Try an item ID."}, None
+            hint = text("no_match_hint", locale, query=request.item)
+            egg = search_egg(request.item, locale)
+            content = f"{egg}\n-# {hint}" if egg else joke_reply("no_match", hint, locale)
+            return {"content": content}, None
         if len(candidates) > 1:
-            names = ", ".join(f"{match.name} (`{match.id}`)" for match in candidates[:4])
-            return {
-                "content": f"Several items match: {names}. Select a suggestion or enter an ID."
-            }, None
+            return pick_reply(request, candidates, context), None
         item_id = candidates[0].id
 
     history = await market.history(item_id)
     if history is None:
-        return {"content": f"No history for item `{item_id}` on {MARKET_NAME}."}, None
+        hint = text("no_history_hint", locale, item_id=item_id, market=MARKET_NAME)
+        return {"content": joke_reply("no_history", hint, locale)}, None
 
     cutoff = history.snapshot - request.period * HOUR_MS
     points = [(time, ask) for time, ask in history.points if cutoff <= time <= history.snapshot]
@@ -84,6 +102,7 @@ async def make_price_reply(
         embed = market_details_embed(history, request, asks)
         return {"embeds": [embed], "components": components}, None
 
+    cost = stack_cost(history, request.quantity) if request.quantity is not None else None
     estimate = (
         f"Estimated cost · {request.quantity:,} units: {estimate_cost(history, request.quantity)}"
         if request.quantity is not None
@@ -98,7 +117,7 @@ async def make_price_reply(
             points,
             asks,
             icon,
-            estimate,
+            cost,
             show_chart=request.view == "chart",
         )
     except Exception:
@@ -107,8 +126,11 @@ async def make_price_reply(
         return {"embeds": [embed], "components": components}, None
 
     embed = price_embed(history, request, asks, with_image=True)
+    if context.quota is not None:
+        left = text("quota_left", locale, remaining=context.quota.remaining, limit=PRICE_LIMIT)
+        embed["footer"]["text"] = f"{MARKET_NAME} · auctionhouse.tk.gg · {left}"
     details = [
-        embed["title"],
+        item_name(history),
         item_details(history.item),
         f"Lowest ask: {money_text(history.ask)}",
         *sales_lines(history),
@@ -124,19 +146,40 @@ async def make_price_reply(
     return message, ReplyImage(data, ". ".join(part for part in details if part))
 
 
+def pick_reply(request: PriceRequest, candidates: list, context: ReplyContext) -> dict:
+    locale = context.locale
+    lines = [text("pick_prompt", locale, count=len(candidates), query=request.item)]
+    if len(candidates) > MAX_PICK_OPTIONS:
+        lines.append("-# " + text("pick_more", locale, shown=MAX_PICK_OPTIONS))
+    if context.owner is None:
+        # Without a known owner, nobody could safely be allowed to use the menu.
+        names = ", ".join(f"{match.name} (`{match.id}`)" for match in candidates[:4])
+        return {"content": f"{lines[0]} {names}"}
+    placeholder = text("pick_placeholder", locale)
+    return {
+        "content": "\n".join(lines),
+        "components": pick_menu(context.owner, request, candidates, placeholder),
+    }
+
+
 def price_embed(
     history: ItemHistory, request: PriceRequest, asks: list[int], *, with_image: bool
 ) -> dict:
     label = PERIODS[request.period]
     trend, color = price_trend(asks)
+    if with_image:
+        # The card already shows the item, price and trend; avoid repeating them as text.
+        return {
+            "color": color,
+            "image": {"url": "attachment://price.png"},
+            **snapshot_footer(history),
+        }
+
     embed = item_embed(history)
     embed["description"] = (
         f"Lowest ask: **{latest_ask(history)}** · {label}: {trend or 'Not enough data'}"
     )
     embed["color"] = color
-    if with_image:
-        embed["image"] = {"url": "attachment://price.png"}
-        return embed
 
     details = item_details(history.item)
     if details:
@@ -165,14 +208,22 @@ def price_embed(
     return embed
 
 
-def item_embed(history: ItemHistory) -> dict:
-    item = history.item
-    item_id = item["id"]
+def item_name(history: ItemHistory) -> str:
+    return history.item.get("name") or f"Item #{history.item['id']}"
+
+
+def snapshot_footer(history: ItemHistory) -> dict:
     return {
-        "title": item.get("name") or f"Item #{item_id}",
-        "url": f"{ORIGIN}/m/{MARKET_KEY}/{item_id}",
         "timestamp": datetime.fromtimestamp(history.snapshot / 1000, UTC).isoformat(),
         "footer": {"text": f"{MARKET_NAME} · auctionhouse.tk.gg · Snapshot"},
+    }
+
+
+def item_embed(history: ItemHistory) -> dict:
+    return {
+        "title": item_name(history),
+        "url": item_url(history.item["id"]),
+        **snapshot_footer(history),
     }
 
 
@@ -235,9 +286,9 @@ def price_trend(asks: list[int]) -> tuple[str | None, int]:
     return f"{indicator} **{direction} {percent_magnitude(change)}**", color
 
 
-def estimate_cost(history: ItemHistory, quantity: int) -> str:
+def stack_cost(history: ItemHistory, quantity: int) -> StackCost:
     if history.book is None:
-        return "No order book for the latest snapshot."
+        return StackCost(quantity, None, "No order book for the latest snapshot.")
 
     remaining = quantity
     total = 0
@@ -246,9 +297,18 @@ def estimate_cost(history: ItemHistory, quantity: int) -> str:
         total += taken * price
         remaining -= taken
         if remaining == 0:
-            return f"{money_text(total)} at the snapshot's lowest offers"
+            return StackCost(quantity, total, f"avg {money_text(-(-total // quantity))} each")
 
     visible = quantity - remaining
     if history.more_price_levels:
-        return f"Only {visible:,} units in the visible price levels; total unavailable."
-    return f"Only {visible:,} units were listed; total unavailable."
+        note = f"Only {visible:,} units in the visible price levels; total unavailable."
+    else:
+        note = f"Only {visible:,} units were listed; total unavailable."
+    return StackCost(quantity, None, note)
+
+
+def estimate_cost(history: ItemHistory, quantity: int) -> str:
+    cost = stack_cost(history, quantity)
+    if cost.total is None:
+        return cost.note
+    return f"{money_text(cost.total)} at the snapshot's lowest offers"

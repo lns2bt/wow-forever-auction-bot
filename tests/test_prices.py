@@ -11,14 +11,17 @@ from PIL import Image, ImageFont
 from auction_bot.card import font, money_parts, money_text, sales_lines
 from auction_bot.commands import DEFAULT_PERIOD, PriceRequest
 from auction_bot.discord_http import ReplyImage, edit_reply
-from auction_bot.market import CATALOG_PATH, HOUR_MS, MarketClient
+from auction_bot.market import CATALOG_PATH, HOUR_MS, ItemMatch, MarketClient
+from auction_bot.messages import QUIPS
 from auction_bot.pricing import (
     GREEN,
     RED,
+    ReplyContext,
     estimate_cost,
     make_price_reply,
     price_trend,
 )
+from auction_bot.quota import QuotaStatus
 
 SNAPSHOT = 1796339923000
 ICON = "https://render.worldofwarcraft.com/forever-us/icons/56/132889.jpg"
@@ -64,9 +67,9 @@ def test_price_format_uses_letters_for_all_three_denominations():
     assert money_text(15) == "15c"
     assert money_text(0) == "0c"
     assert money_parts(123456) == [
-        ("12", "g", "#ffda65"),
-        ("34", "s", "#c0c4ca"),
-        ("56", "c", "#d08a52"),
+        ("12", "g", "#ffd35c"),
+        ("34", "s", "#c9ced6"),
+        ("56", "c", "#e0915a"),
     ]
 
 
@@ -110,30 +113,34 @@ def test_prices_use_the_same_quote_card_with_or_without_the_chart():
     embed = message["embeds"][0]
     assert embed["image"]["url"] == "attachment://price.png"
     assert embed["color"] == RED
-    assert embed["title"] == "Linen Cloth"
-    assert embed["url"] == "https://auctionhouse.tk.gg/m/eu-2-113/2589"
-    assert "thumbnail" not in embed
-    assert embed["description"] == "Lowest ask: **25c** · 24h: 🔴 **Down 24.2%**"
+    # The card carries the name, price and trend; the embed does not repeat them.
+    assert {"title", "description", "thumbnail"}.isdisjoint(embed)
+    assert embed["footer"]["text"].startswith("EU Horde PvP")
+    assert image.description.startswith("Linen Cloth. Cloth. Lowest ask: 25c.")
     assert "24h trend: −8c (−24.2%)" in image.description
     assert "Estimated cost · 4 units: 1s 8c" in image.description
-    buttons = message["components"][0]["components"]
-    assert len(buttons) == 1 and buttons[0]["label"] == "Explore"
+    explore, link = message["components"][0]["components"]
+    assert explore["label"] == "Explore"
+    assert link == {
+        "type": 2,
+        "style": 5,
+        "label": "Auction House",
+        "url": "https://auctionhouse.tk.gg/m/eu-2-113/2589",
+    }
     with Image.open(BytesIO(image.data)) as png:
-        assert png.size == (820, 179)
+        # Header, quote strip and stack cost, rendered at 2× for sharp text.
+        assert png.size == (1040, 240)
 
     request = replace(summary, period=DEFAULT_PERIOD, view="chart")
     message, image = asyncio.run(make_price_reply(request, market))
     embed = message["embeds"][0]
     assert embed["image"]["url"] == "attachment://price.png"
-    assert embed["title"] == "Linen Cloth"
-    assert embed["url"].endswith("/m/eu-2-113/2589")
-    assert "thumbnail" not in embed
-    assert embed["description"] == "Lowest ask: **25c** · 7d: 🟢 **Up 25.0%**"
+    assert "title" not in embed and "description" not in embed
     assert "7d trend: +5c (+25.0%)" in image.description
     assert embed["color"] == GREEN
     with Image.open(BytesIO(image.data)) as png:
         assert png.format == "PNG"
-        assert png.size == (820, 463)
+        assert png.size == (1040, 476)
 
 
 def test_render_failure_still_returns_a_readable_discord_embed(monkeypatch):
@@ -171,12 +178,14 @@ def test_market_details_compare_to_the_selected_periods_median_and_show_depth_an
     menu = message["components"][0]["components"][0]
     assert menu["type"] == 3
     assert [option["label"] for option in menu["options"]] == [
-        "24h",
-        "7d",
-        "14d",
-        "30d",
+        "Chart · 24h",
+        "Chart · 7d",
+        "Chart · 14d",
+        "Chart · 30d",
         "Market details",
     ]
+    link = message["components"][1]["components"][0]
+    assert link["style"] == 5 and link["url"].endswith("/m/eu-2-113/2589")
     assert [option["value"] for option in menu["options"] if option["default"]] == ["details"]
     market.item_icon.assert_not_awaited()
 
@@ -262,3 +271,50 @@ def test_catalog_cache_shares_work_within_and_across_instances():
         cold_instance._session.get.assert_not_called()
 
     asyncio.run(check())
+
+
+def test_ambiguous_names_offer_an_item_menu_to_the_member_who_asked():
+    matches = [ItemMatch(id_, f"Arcanite {id_}") for id_ in range(1, 31)]
+    market = SimpleNamespace(search=AsyncMock(return_value=matches))
+    request = PriceRequest("arcanite", 168, None, "chart", True)
+    message, image = asyncio.run(
+        make_price_reply(request, market, ReplyContext(locale="en-GB", owner="500"))
+    )
+    assert image is None
+    assert message["content"] == (
+        "**30 items** match “arcanite”. Pick one:\n"
+        "-# Showing the first 25. Type more of the name to narrow it down."
+    )
+    menu = message["components"][0]["components"][0]
+    assert menu["custom_id"] == "pick:v1:500:168:0:chart:1"
+    assert len(menu["options"]) == 25
+    assert menu["options"][0] == {"label": "Arcanite 1", "value": "1", "description": "Item ID 1"}
+
+
+def test_missing_items_get_a_joke_and_a_plain_hint_and_some_searches_an_easter_egg():
+    market = SimpleNamespace(search=AsyncMock(return_value=[]))
+    message, _ = asyncio.run(
+        make_price_reply(PriceRequest("Linnen", 168, None, "chart", False), market)
+    )
+    joke, hint = message["content"].split("\n")
+    assert joke in QUIPS["no_match"]["en"]
+    assert hint == "-# No English item name matches “Linnen”. Try the autocomplete or an item ID."
+
+    request = PriceRequest("  PLUMBUS ", 168, None, "chart", False)
+    message, _ = asyncio.run(make_price_reply(request, market, ReplyContext(locale="de")))
+    assert message["content"].startswith("Jeder hat schon einen Plumbus zu Hause.")
+
+
+def test_price_card_footer_shows_the_remaining_lookups():
+    history = MarketClient._parse_history(HISTORY)
+    market = SimpleNamespace(
+        history=AsyncMock(return_value=history), item_icon=AsyncMock(return_value=None)
+    )
+    request = PriceRequest("2589", 24, None, "summary", False)
+    context = ReplyContext(owner="500", quota=QuotaStatus(remaining=4))
+    message, _ = asyncio.run(make_price_reply(request, market, context))
+    footer = message["embeds"][0]["footer"]["text"]
+    assert footer == "EU Horde PvP · auctionhouse.tk.gg · 4/6 lookups left"
+    context = ReplyContext(locale="de", quota=QuotaStatus(remaining=0, retry_at=1))
+    message, _ = asyncio.run(make_price_reply(request, market, context))
+    assert message["embeds"][0]["footer"]["text"].endswith("0/6 Abfragen übrig")

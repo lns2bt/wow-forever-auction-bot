@@ -11,7 +11,7 @@ from nacl.signing import SigningKey
 
 import app as service
 from auction_bot import quota
-from auction_bot.commands import PriceRequest, price_controls
+from auction_bot.commands import PriceRequest, pick_menu, price_controls
 from auction_bot.market import ItemMatch
 
 ENDPOINT = "/api/interactions"
@@ -127,8 +127,9 @@ def test_ack_is_sent_before_price_work(key, monkeypatch, private):
     ]
     events = []
 
-    async def complete(request, market, session, config, token):
+    async def complete(request, market, session, config, token, context):
         events.append("price")
+        assert context.owner == "500" and context.quota.remaining == 5
         assert request.item_id == 2589 and request.quantity == 20
         assert request.view == "summary" and request.private is private
         assert config.application_id == "100" and token == "test-interaction"
@@ -168,7 +169,8 @@ def test_explore_opens_a_private_preview_without_editing_the_shared_reply(key, m
     with TestClient(service.app) as client:
         reply = client.post(ENDPOINT, **signed(key, payload)).json()
     assert reply == {"type": 5, "data": {"flags": 64}}
-    request, _, _, _, token = complete.await_args.args
+    request, *_, token, context = complete.await_args.args
+    assert context.quota is None
     assert request == PriceRequest("2589", 168, 20, "chart", True)
     assert token == "test-interaction"
 
@@ -192,7 +194,8 @@ def test_private_preview_updates_the_same_message(key, monkeypatch, selection, p
     with TestClient(service.app) as client:
         reply = client.post(ENDPOINT, **signed(key, payload)).json()
     assert reply == {"type": 6}
-    request, _, _, _, token = complete.await_args.args
+    request, *_, token, context = complete.await_args.args
+    assert context.quota is None
     assert request == PriceRequest("2589", period, 20, view, True)
     assert token == "test-interaction"
 
@@ -201,8 +204,8 @@ def test_private_preview_updates_the_same_message(key, monkeypatch, selection, p
     ("channel_id", "custom_id", "expected"),
     [
         ("999", "price:v1:2589:168:0:details", "<#300>"),
-        ("300", "price:v1:2589:999:0:chart", "control is unavailable"),
-        ("300", "price:v1:2589:168:0:summary", "control is unavailable"),
+        ("300", "price:v1:2589:999:0:chart", "Run `/price` again."),
+        ("300", "price:v1:2589:168:0:summary", "Run `/price` again."),
     ],
 )
 def test_price_buttons_validate_context_and_input(
@@ -254,8 +257,7 @@ def test_price_quota_is_shared_across_channels_but_not_members_or_servers(key, m
         payload["channel_id"] = "301"
         reply = submit(payload)
         assert reply["type"] == 4 and reply["data"]["flags"] == 64
-        assert "6 `/price` requests per hour" in reply["data"]["content"]
-        assert "<t:13600:R>" in reply["data"]["content"]
+        assert "\n-# Next lookup <t:13600:R> · 6 per hour" in reply["data"]["content"]
         assert complete.await_count == 7
 
         autocomplete = price_payload(interaction_type=4)
@@ -293,8 +295,63 @@ def test_price_quota_checks_concurrent_requests_and_shares_history(monkeypatch):
         result = await asyncio.gather(
             *(first.consume("100", "200", "500", str(id_)) for id_ in range(400, 410))
         )
-        assert result.count(None) == 6 and result.count(13_600) == 4
+        admitted = [status.remaining for ok, status in result if ok]
+        assert admitted == [5, 4, 3, 2, 1, 0]
+        assert result[-1] == (False, quota.QuotaStatus(0, 13_600))
         second = quota.PriceQuota(cache)
-        assert await second.consume("100", "200", "500", "410") == 13_600
+        assert await second.consume("100", "200", "500", "410") == (
+            False,
+            quota.QuotaStatus(0, 13_600),
+        )
 
     asyncio.run(check())
+
+
+def pick_payload(custom_id, *, member="500", value="12360"):
+    payload = price_payload(interaction_type=3)
+    payload["member"] = {"user": {"id": member}}
+    payload["data"] = {"component_type": 3, "custom_id": custom_id, "values": [value]}
+    payload["message"] = {"id": "public-message", "flags": 0}
+    return payload
+
+
+def test_item_menu_updates_the_same_message_only_for_its_owner(key, monkeypatch):
+    menu = pick_menu(
+        "500",
+        PriceRequest("arcanite", 24, 20, "summary", False),
+        [ItemMatch(12360, "Arcanite Bar"), ItemMatch(12359, "Thorium Bar")],
+        "Choose an item",
+    )[0]["components"][0]
+    assert menu["custom_id"] == "pick:v1:500:24:20:summary:0"
+    assert [option["value"] for option in menu["options"]] == ["12360", "12359"]
+    complete = AsyncMock()
+    monkeypatch.setattr(service, "complete_price", complete)
+
+    with TestClient(service.app) as client:
+        reply = client.post(ENDPOINT, **signed(key, pick_payload(menu["custom_id"]))).json()
+        assert reply == {"type": 6}
+        request, *_, context = complete.await_args.args
+        assert request == PriceRequest("12360", 24, 20, "summary", False)
+        assert context.owner == "500" and context.quota is None
+
+        stranger = pick_payload(menu["custom_id"], member="501")
+        stranger["locale"] = "de"
+        reply = client.post(ENDPOINT, **signed(key, stranger)).json()
+        assert reply["type"] == 4 and reply["data"]["flags"] == 64
+        assert reply["data"]["content"].endswith(
+            "\n-# Nur wer `/price` ausgeführt hat, kann hier wählen."
+        )
+        assert complete.await_count == 1
+
+        forged = pick_payload("pick:v1:500:24:20:summary:0", value="not-an-id")
+        reply = client.post(ENDPOINT, **signed(key, forged)).json()
+        assert reply["type"] == 4 and "Run `/price` again." in reply["data"]["content"]
+        assert complete.await_count == 1
+
+
+def test_wrong_channel_jokes_but_still_names_the_channel_in_the_users_language(key):
+    payload = price_payload(channel_id="999")
+    payload["locale"] = "de"
+    with TestClient(service.app) as client:
+        reply = client.post(ENDPOINT, **signed(key, payload)).json()
+    assert reply["data"]["content"].endswith("\n-# Nutze `/price` in <#300>.")
