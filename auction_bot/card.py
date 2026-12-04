@@ -66,7 +66,7 @@ def sales_lines(history: ItemHistory) -> tuple[str, str]:
     return sold, supply
 
 
-def relative_change(before: int, after: int) -> float | None:
+def relative_change(before: float, after: int) -> float | None:
     return (after - before) / before * 100 if before else None
 
 

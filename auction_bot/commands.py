@@ -1,9 +1,10 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .market import DEFAULT_PERIOD, MAX_ITEM_ID, PERIODS
 
 MAX_QUANTITY = 100_000
 VIEWS = {"chart": "Chart and summary", "summary": "Summary only"}
+PRICE_CONTROL_PREFIX = "price:v1"
 
 PRICE_COMMAND = {
     "name": "price",
@@ -84,3 +85,63 @@ class PriceRequest:
         if request.item_id is not None and not 1 <= request.item_id <= MAX_ITEM_ID:
             raise ValueError("Enter a valid item ID.")
         return request
+
+    @classmethod
+    def from_component(cls, data: dict) -> "PriceRequest":
+        custom_id = data.get("custom_id")
+        kind = data.get("component_type")
+        if not isinstance(custom_id, str) or len(custom_id) > 100 or kind not in (2, 3):
+            raise ValueError("Invalid price control.")
+        prefix, version, item, period, quantity, view = custom_id.split(":")
+        if f"{prefix}:{version}" != PRICE_CONTROL_PREFIX:
+            raise ValueError("Unknown price control.")
+        if not all(value.isascii() and value.isdecimal() for value in (item, period, quantity)):
+            raise ValueError("Invalid price control.")
+        if not 1 <= int(item) <= MAX_ITEM_ID or int(period) not in PERIODS:
+            raise ValueError("Invalid item or period.")
+        if not 0 <= int(quantity) <= MAX_QUANTITY or view not in ("chart", "details"):
+            raise ValueError("Invalid price view.")
+        request = cls(item, int(period), int(quantity) or None, view, True)
+        if kind == 2:
+            return request
+
+        values = data.get("values")
+        if not isinstance(values, list) or len(values) != 1:
+            raise ValueError("Choose one price view.")
+        if values[0] == "details":
+            return replace(request, view="details")
+        for hours, label in PERIODS.items():
+            if values[0] == label:
+                return replace(request, period=hours, view="chart")
+        raise ValueError("Unknown price view.")
+
+
+def price_controls(item_id: int, request: PriceRequest) -> list[dict]:
+    quantity = request.quantity or 0
+    custom_id = f"{PRICE_CONTROL_PREFIX}:{item_id}:{request.period}:{quantity}:chart"
+    if not request.private:
+        button = {"type": 2, "style": 2, "label": "Explore", "custom_id": custom_id}
+        return [{"type": 1, "components": [button]}]
+
+    options = [
+        {
+            "label": label,
+            "value": label,
+            "default": period == request.period and request.view == "chart",
+        }
+        for period, label in PERIODS.items()
+    ]
+    options.append(
+        {
+            "label": "Market details",
+            "value": "details",
+            "default": request.view == "details",
+        }
+    )
+    select = {
+        "type": 3,
+        "custom_id": custom_id,
+        "placeholder": "Period or market details",
+        "options": options,
+    }
+    return [{"type": 1, "components": [select]}]

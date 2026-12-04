@@ -26,6 +26,8 @@ The card follows the Auction House website's quote header: item and market activ
 
 The Discord embed shows the linked item name, with the current price and period trend on one line. The item icon, colored prices, and chart appear below in the market card. `Summary only` keeps the compact quote header and drops the chart. The card uses [Inter](https://rsms.me/inter/), distributed under the [SIL Open Font License](auction_bot/fonts/OFL.txt).
 
+Select **Explore** on a shared reply to open a private preview. In that preview, choose **24h**, **7d**, **14d**, **30d**, or **Market details** from one menu. Changing views updates the same private message and leaves the shared reply in place. **Market details** shows the median of the hourly lowest asks for the selected period, how the current ask compares, the listed supply, and inferred 24-hour sales.
+
 Prices are per unit unless a total is shown. The order book exposes up to 60 price levels; if they cannot cover the requested quantity, the bot reports the shortfall instead of extrapolating. These are listing prices at the source snapshot, not sale prices or guaranteed fills.
 
 ## Deploy to Vercel

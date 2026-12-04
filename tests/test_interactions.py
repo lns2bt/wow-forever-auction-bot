@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from nacl.signing import SigningKey
 
 import app as service
+from auction_bot.commands import PriceRequest, price_controls
 from auction_bot.market import ItemMatch
 
 ENDPOINT = "/api/interactions"
@@ -56,6 +57,23 @@ def test_ping_requires_a_fresh_signature_for_the_original_body(key):
         tampered = signed(key, {"type": 1})
         tampered["content"] += b"\n"
         assert client.post(ENDPOINT, **tampered).status_code == 401
+
+
+def test_signature_validation_rejects_malformed_and_ambiguous_headers(key):
+    ping = signed(key, {"type": 1})
+    headers = ping["headers"]
+    signature = headers["X-Signature-Ed25519"]
+    timestamp = headers["X-Signature-Timestamp"]
+    with TestClient(service.app) as client:
+        for invalid in ("0" * 128, signature[2:], signature[:2] + " " + signature[2:]):
+            response = client.post(
+                ENDPOINT,
+                content=ping["content"],
+                headers={"X-Signature-Ed25519": invalid, "X-Signature-Timestamp": timestamp},
+            )
+            assert response.status_code == 401
+        duplicate = [*headers.items(), ("X-Signature-Ed25519", "0" * 128)]
+        assert client.post(ENDPOINT, content=ping["content"], headers=duplicate).status_code == 401
 
 
 def test_channel_restriction_after_signature_verification(key):
@@ -132,3 +150,80 @@ def test_ack_is_sent_before_price_work(key, monkeypatch, private):
     response = asyncio.run(call())
     assert response.json() == {"type": 5, "data": {"flags": 64 if private else 0}}
     assert events == ["ack", "price"]
+
+
+def test_explore_opens_a_private_preview_without_editing_the_shared_reply(key, monkeypatch):
+    source = price_controls(2589, PriceRequest("Linen Cloth", 168, 20, "summary", False))
+    button_id = source[0]["components"][0]["custom_id"]
+    payload = price_payload(interaction_type=3)
+    payload["data"] = {"component_type": 2, "custom_id": button_id}
+    payload["message"] = {"id": "public-message", "flags": 0}
+    complete = AsyncMock()
+    monkeypatch.setattr(service, "complete_price", complete)
+
+    with TestClient(service.app) as client:
+        reply = client.post(ENDPOINT, **signed(key, payload)).json()
+    assert reply == {"type": 5, "data": {"flags": 64}}
+    request, _, _, _, token = complete.await_args.args
+    assert request == PriceRequest("2589", 168, 20, "chart", True)
+    assert token == "test-interaction"
+
+
+@pytest.mark.parametrize(
+    ("selection", "period", "view"), [("24h", 24, "chart"), ("details", 168, "details")]
+)
+def test_private_preview_updates_the_same_message(key, monkeypatch, selection, period, view):
+    source = price_controls(2589, PriceRequest("2589", 168, 20, "chart", True))
+    menu = source[0]["components"][0]
+    payload = price_payload(interaction_type=3)
+    payload["data"] = {
+        "component_type": 3,
+        "custom_id": menu["custom_id"],
+        "values": [selection],
+    }
+    payload["message"] = {"id": "private-message", "flags": 64 | 128}
+    complete = AsyncMock()
+    monkeypatch.setattr(service, "complete_price", complete)
+
+    with TestClient(service.app) as client:
+        reply = client.post(ENDPOINT, **signed(key, payload)).json()
+    assert reply == {"type": 6}
+    request, _, _, _, token = complete.await_args.args
+    assert request == PriceRequest("2589", period, 20, view, True)
+    assert token == "test-interaction"
+
+
+@pytest.mark.parametrize(
+    ("channel_id", "custom_id", "expected"),
+    [
+        ("999", "price:v1:2589:168:0:details", "<#300>"),
+        ("300", "price:v1:2589:999:0:chart", "control is unavailable"),
+        ("300", "price:v1:2589:168:0:summary", "control is unavailable"),
+    ],
+)
+def test_price_buttons_validate_context_and_input(
+    key, monkeypatch, channel_id, custom_id, expected
+):
+    payload = price_payload(interaction_type=3, channel_id=channel_id)
+    payload["data"] = {"component_type": 2, "custom_id": custom_id}
+    complete = AsyncMock()
+    monkeypatch.setattr(service, "complete_price", complete)
+
+    with TestClient(service.app) as client:
+        reply = client.post(ENDPOINT, **signed(key, payload)).json()
+    assert reply["type"] == 4 and reply["data"]["flags"] == 64
+    assert expected in reply["data"]["content"]
+    complete.assert_not_awaited()
+
+
+def test_old_public_detail_button_still_opens_a_private_preview(key, monkeypatch):
+    payload = price_payload(interaction_type=3)
+    payload["data"] = {"component_type": 2, "custom_id": "price:v1:2589:168:0:details"}
+    payload["message"] = {"flags": 0}
+    complete = AsyncMock()
+    monkeypatch.setattr(service, "complete_price", complete)
+
+    with TestClient(service.app) as client:
+        reply = client.post(ENDPOINT, **signed(key, payload)).json()
+    assert reply == {"type": 5, "data": {"flags": 64}}
+    assert complete.await_args.args[0].view == "details"

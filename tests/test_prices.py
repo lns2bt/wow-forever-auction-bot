@@ -116,6 +116,8 @@ def test_prices_use_the_same_quote_card_with_or_without_the_chart():
     assert embed["description"] == "Lowest ask: **25c** · 24h: 🔴 **Down 24.2%**"
     assert "24h trend: −8c (−24.2%)" in image.description
     assert "Estimated cost · 4 units: 1s 8c" in image.description
+    buttons = message["components"][0]["components"]
+    assert len(buttons) == 1 and buttons[0]["label"] == "Explore"
     with Image.open(BytesIO(image.data)) as png:
         assert png.size == (820, 179)
 
@@ -151,6 +153,56 @@ def test_render_failure_still_returns_a_readable_discord_embed(monkeypatch):
     assert embed["fields"][-1]["value"].startswith("1s 8c")
 
 
+def test_market_details_compare_to_the_selected_periods_median_and_show_depth_and_sales():
+    history = MarketClient._parse_history(HISTORY)
+    market = SimpleNamespace(history=AsyncMock(return_value=history), item_icon=AsyncMock())
+    request = PriceRequest("2589", 24, None, "details", True)
+    message, image = asyncio.run(make_price_reply(request, market))
+
+    assert image is None
+    embed = message["embeds"][0]
+    assert embed["description"] == "**Market details · 24h**\nLowest ask: **25c**"
+    fields = {field["name"]: field["value"] for field in embed["fields"]}
+    assert fields["24h median lowest ask"] == (
+        "**29c** · 2 snapshots with offers\nCurrent ask is **13.8% below**."
+    )
+    assert fields["Units listed"] == "6\n2 at the lowest ask"
+    assert fields["24h sales (inferred)"] == "5 units\nAvg. paid: 28c"
+    menu = message["components"][0]["components"][0]
+    assert menu["type"] == 3
+    assert [option["label"] for option in menu["options"]] == [
+        "24h",
+        "7d",
+        "14d",
+        "30d",
+        "Market details",
+    ]
+    assert [option["value"] for option in menu["options"] if option["default"]] == ["details"]
+    market.item_icon.assert_not_awaited()
+
+    message, _ = asyncio.run(make_price_reply(replace(request, period=168), market))
+    assert "Current ask is at the median." in message["embeds"][0]["fields"][0]["value"]
+
+
+def test_market_details_do_not_compare_a_delisted_item_or_invent_sales():
+    history = MarketClient._parse_history(
+        {
+            **HISTORY,
+            "series": {"t": [SNAPSHOT - HOUR_MS], "ask": [25], "listed": [10]},
+            "book": [],
+        }
+    )
+    market = SimpleNamespace(history=AsyncMock(return_value=history))
+    request = PriceRequest("2589", 24, None, "details", True)
+    message, image = asyncio.run(make_price_reply(request, market))
+    embed = message["embeds"][0]
+    assert image is None and "**Not listed**" in embed["description"]
+    fields = {field["name"]: field["value"] for field in embed["fields"]}
+    assert fields["24h median lowest ask"].startswith("Not enough data")
+    assert fields["Units listed"] == "0"
+    assert fields["24h sales (inferred)"] == "Unavailable"
+
+
 def test_discord_edit_serializes_binary_and_mentions():
     sent = []
 
@@ -172,6 +224,19 @@ def test_discord_edit_serializes_binary_and_mentions():
     assert b'name="files[0]"; filename="price.png"' in body
     assert b'"description": "Linen Cloth, lowest ask: 1s"' in body
     assert b"test-image" in body
+
+
+def test_discord_edit_clears_the_previous_image_for_a_text_view():
+    @asynccontextmanager
+    async def patch(url, *, json):
+        assert url.endswith("/messages/@original")
+        assert json["attachments"] == []
+        assert json["embeds"] == [{"title": "Market details"}]
+        assert json["content"] is None
+        yield SimpleNamespace(ok=True)
+
+    session = SimpleNamespace(patch=patch)
+    asyncio.run(edit_reply(session, "123", "test-token", {"embeds": [{"title": "Market details"}]}))
 
 
 def test_catalog_cache_shares_work_within_and_across_instances():

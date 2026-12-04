@@ -15,8 +15,10 @@ from auction_bot.pricing import complete_price
 
 PING = 1
 APPLICATION_COMMAND = 2
+MESSAGE_COMPONENT = 3
 AUTOCOMPLETE = 4
 DEFERRED_REPLY = 5
+DEFERRED_UPDATE = 6
 AUTOCOMPLETE_RESULT = 8
 CATALOG_DEADLINE = 1.6
 
@@ -44,9 +46,13 @@ async def interactions(request: Request, background: BackgroundTasks) -> dict:
         raise HTTPException(503, "Discord is not configured.")
 
     body = await request.body()
-    timestamp = request.headers.get("X-Signature-Timestamp", "")
-    signature = request.headers.get("X-Signature-Ed25519", "")
-    if not config.valid_signature(body, timestamp, signature):
+    timestamps = request.headers.getlist("X-Signature-Timestamp")
+    signatures = request.headers.getlist("X-Signature-Ed25519")
+    if (
+        len(timestamps) != 1
+        or len(signatures) != 1
+        or not config.valid_signature(body, timestamps[0], signatures[0])
+    ):
         raise HTTPException(401, "Invalid Discord signature.")
 
     try:
@@ -58,7 +64,7 @@ async def interactions(request: Request, background: BackgroundTasks) -> dict:
     interaction_type = payload.get("type")
     if interaction_type == PING:
         return {"type": PING}
-    if interaction_type not in (APPLICATION_COMMAND, AUTOCOMPLETE):
+    if interaction_type not in (APPLICATION_COMMAND, MESSAGE_COMPONENT, AUTOCOMPLETE):
         raise HTTPException(400, "Unsupported interaction type.")
     if payload.get("application_id") != config.application_id:
         raise HTTPException(403, "Unexpected application.")
@@ -76,20 +82,32 @@ async def interactions(request: Request, background: BackgroundTasks) -> dict:
         return private_reply("`/price` is only available in the configured server.")
     if not allowed:
         return private_reply(f"Use `/price` in <#{config.channel_id}>.")
-    if data.get("name") != "price":
+    if interaction_type == APPLICATION_COMMAND and data.get("name") != "price":
         return private_reply("Unknown command.")
+
     try:
-        price_request = PriceRequest.from_options(options)
         token = payload["token"]
         if not isinstance(token, str) or not token:
             raise ValueError("Missing interaction token.")
+        if interaction_type == MESSAGE_COMPONENT:
+            price_request = PriceRequest.from_component(data)
+        else:
+            price_request = PriceRequest.from_options(options)
     except (KeyError, TypeError):
         return private_reply("Invalid command options.")
     except ValueError as exc:
+        if interaction_type == MESSAGE_COMPONENT:
+            return private_reply("This price control is unavailable. Run `/price` again.")
         return private_reply(str(exc))
 
     # Starlette sends the ACK before running this task in the same function invocation.
     background.add_task(complete_price, price_request, state.market, state.session, config, token)
+    if (
+        interaction_type == MESSAGE_COMPONENT
+        and (payload.get("message") or {}).get("flags", 0) & EPHEMERAL
+    ):
+        # With this callback, @original refers to the existing private preview.
+        return {"type": DEFERRED_UPDATE}
     return {"type": DEFERRED_REPLY, "data": {"flags": EPHEMERAL if price_request.private else 0}}
 
 

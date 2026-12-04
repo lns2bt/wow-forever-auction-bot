@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import re
 from dataclasses import dataclass
 from time import time
 from urllib.parse import quote
@@ -12,6 +13,8 @@ from nacl.signing import VerifyKey
 API = "https://discord.com/api/v10"
 EPHEMERAL = 1 << 6
 NO_MENTIONS = {"parse": []}
+SIGNATURE_HEX = re.compile(r"[0-9a-fA-F]{128}")
+TIMESTAMP_DECIMAL = re.compile(r"[0-9]{1,12}")
 
 log = logging.getLogger(__name__)
 
@@ -57,12 +60,14 @@ class DiscordConfig:
         )
 
     def valid_signature(self, body: bytes, timestamp: str, signature: str) -> bool:
+        if not TIMESTAMP_DECIMAL.fullmatch(timestamp) or not SIGNATURE_HEX.fullmatch(signature):
+            return False
+        if abs(time() - int(timestamp)) > 300:
+            return False
         try:
             # Discord signs the original body with the timestamp prepended.
-            if abs(time() - int(timestamp)) > 300:
-                return False
             self.verify_key.verify(timestamp.encode("ascii") + body, bytes.fromhex(signature))
-        except (ValueError, BadSignatureError):
+        except BadSignatureError:
             return False
         return True
 
@@ -99,7 +104,15 @@ async def edit_reply(
 ) -> None:
     # PATCH the original reply so repeated deliveries cannot post extra messages.
     url = f"{API}/webhooks/{application_id}/{quote(token, safe='')}/messages/@original"
-    payload = {**message, "allowed_mentions": NO_MENTIONS}
+    # Replace the preview's old embed, controls and image when switching views.
+    payload = {
+        "content": None,
+        "embeds": [],
+        "components": [],
+        "attachments": [],
+        **message,
+        "allowed_mentions": NO_MENTIONS,
+    }
     if image is None:
         body = {"json": payload}
     else:

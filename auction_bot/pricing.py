@@ -1,6 +1,7 @@
 import asyncio
 import logging
 from datetime import UTC, datetime
+from statistics import median
 
 import aiohttp
 
@@ -12,7 +13,7 @@ from .card import (
     sales_lines,
     trend_label,
 )
-from .commands import PriceRequest
+from .commands import PriceRequest, price_controls
 from .discord_http import DiscordConfig, ReplyImage, edit_reply
 from .market import (
     HOUR_MS,
@@ -78,6 +79,11 @@ async def make_price_reply(
     cutoff = history.snapshot - request.period * HOUR_MS
     points = [(time, ask) for time, ask in history.points if cutoff <= time <= history.snapshot]
     asks = [ask for _, ask in points if ask is not None]
+    components = price_controls(item_id, request)
+    if request.view == "details":
+        embed = market_details_embed(history, request, asks)
+        return {"embeds": [embed], "components": components}, None
+
     estimate = (
         f"Estimated cost · {request.quantity:,} units: {estimate_cost(history, request.quantity)}"
         if request.quantity is not None
@@ -98,7 +104,7 @@ async def make_price_reply(
     except Exception:
         log.exception("Could not render the price card for item %s", item_id)
         embed = price_embed(history, request, asks, with_image=False)
-        return {"embeds": [embed]}, None
+        return {"embeds": [embed], "components": components}, None
 
     embed = price_embed(history, request, asks, with_image=True)
     details = [
@@ -114,36 +120,25 @@ async def make_price_reply(
         details.append(f"Ask range: {money_text(min(asks))} – {money_text(max(asks))}")
     if estimate:
         details.append(estimate)
-    return {"embeds": [embed]}, ReplyImage(data, ". ".join(part for part in details if part))
+    message = {"embeds": [embed], "components": components}
+    return message, ReplyImage(data, ". ".join(part for part in details if part))
 
 
 def price_embed(
     history: ItemHistory, request: PriceRequest, asks: list[int], *, with_image: bool
 ) -> dict:
-    item = history.item
-    item_id = item["id"]
-    if history.ask is not None:
-        latest = money_text(history.ask)
-    elif history.listed == 0:
-        latest = "Not listed"
-    else:
-        latest = "Unavailable"
-
     label = PERIODS[request.period]
     trend, color = price_trend(asks)
-    embed = {
-        "title": item.get("name") or f"Item #{item_id}",
-        "url": f"{ORIGIN}/m/{MARKET_KEY}/{item_id}",
-        "description": f"Lowest ask: **{latest}** · {label}: {trend or 'Not enough data'}",
-        "color": color,
-        "timestamp": datetime.fromtimestamp(history.snapshot / 1000, UTC).isoformat(),
-        "footer": {"text": f"{MARKET_NAME} · auctionhouse.tk.gg · Snapshot"},
-    }
+    embed = item_embed(history)
+    embed["description"] = (
+        f"Lowest ask: **{latest_ask(history)}** · {label}: {trend or 'Not enough data'}"
+    )
+    embed["color"] = color
     if with_image:
         embed["image"] = {"url": "attachment://price.png"}
         return embed
 
-    details = item_details(item)
+    details = item_details(history.item)
     if details:
         embed["description"] += f"\n{details}"
     fields = []
@@ -170,6 +165,61 @@ def price_embed(
     return embed
 
 
+def item_embed(history: ItemHistory) -> dict:
+    item = history.item
+    item_id = item["id"]
+    return {
+        "title": item.get("name") or f"Item #{item_id}",
+        "url": f"{ORIGIN}/m/{MARKET_KEY}/{item_id}",
+        "timestamp": datetime.fromtimestamp(history.snapshot / 1000, UTC).isoformat(),
+        "footer": {"text": f"{MARKET_NAME} · auctionhouse.tk.gg · Snapshot"},
+    }
+
+
+def latest_ask(history: ItemHistory) -> str:
+    if history.ask is not None:
+        return money_text(history.ask)
+    return "Not listed" if history.listed == 0 else "Unavailable"
+
+
+def market_details_embed(history: ItemHistory, request: PriceRequest, asks: list[int]) -> dict:
+    embed = item_embed(history)
+    label = PERIODS[request.period]
+    embed["description"] = f"**Market details · {label}**\nLowest ask: **{latest_ask(history)}**"
+    embed["color"] = GOLD
+
+    benchmark = "Not enough data (needs two snapshots with offers)"
+    if len(asks) >= 2:
+        typical = median(asks)
+        benchmark = f"**{money_text(int(typical + 0.5))}** · {len(asks):,} snapshots with offers"
+        if history.ask is not None:
+            change = relative_change(typical, history.ask)
+            if change == 0:
+                benchmark += "\nCurrent ask is at the median."
+            elif change is not None:
+                direction = "above" if change > 0 else "below"
+                benchmark += f"\nCurrent ask is **{percent_magnitude(change)} {direction}**."
+
+    supply = "Unavailable" if history.listed is None else f"{history.listed:,}"
+    if history.book and history.ask == history.book[0][0]:
+        supply += f"\n{history.book[0][1]:,} at the lowest ask"
+
+    trading = history.trading
+    volume = "Unavailable" if trading.sold_24h is None else f"{trading.sold_24h:,} units"
+    if trading.average_paid is not None:
+        volume += f"\nAvg. paid: {money_text(trading.average_paid)}"
+    embed["fields"] = [
+        {"name": f"{label} median lowest ask", "value": benchmark},
+        {"name": "Units listed", "value": supply, "inline": True},
+        {"name": "24h sales (inferred)", "value": volume, "inline": True},
+    ]
+    return embed
+
+
+def percent_magnitude(change: float) -> str:
+    return f"{abs(change):,.1f}%" if abs(change) >= 0.1 else "<0.1%"
+
+
 def price_trend(asks: list[int]) -> tuple[str | None, int]:
     if len(asks) < 2:
         return None, GOLD
@@ -181,9 +231,8 @@ def price_trend(asks: list[int]) -> tuple[str | None, int]:
 
     change = relative_change(first, last)
     direction = "Up" if change > 0 else "Down"
-    magnitude = f"{abs(change):,.1f}%" if abs(change) >= 0.1 else "<0.1%"
     indicator, color = ("🟢", GREEN) if change > 0 else ("🔴", RED)
-    return f"{indicator} **{direction} {magnitude}**", color
+    return f"{indicator} **{direction} {percent_magnitude(change)}**", color
 
 
 def estimate_cost(history: ItemHistory, quantity: int) -> str:
