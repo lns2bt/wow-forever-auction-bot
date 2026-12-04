@@ -22,7 +22,9 @@
 | `view` | `Chart and summary` (default) or `Summary only`. |
 | `private` | Show the result only to you. Replies are public by default. |
 
-The card shows the latest lowest ask, listed units, the range of lowest asks over the selected period, and a link to the item. Prices are per unit unless a total is shown. Gaps in the chart represent missing asks or snapshots. The order book exposes up to 60 price levels; if they cannot cover the requested quantity, the bot reports the shortfall instead of extrapolating. These are listing prices at the source snapshot, not sale prices or guaranteed fills.
+The card shows the latest lowest ask, listed units, the range of lowest asks over the selected period, and a link to the item. Amounts show whole gold and silver only; positive offers under one silver appear as `<1s`. The trend compares the first and last available asks in the selected period, using exact source prices. Gaps in the chart represent missing asks or snapshots.
+
+Prices are per unit unless a total is shown. The order book exposes up to 60 price levels; if they cannot cover the requested quantity, the bot reports the shortfall instead of extrapolating. These are listing prices at the source snapshot, not sale prices or guaranteed fills.
 
 ## Deploy to Vercel
 
@@ -36,6 +38,7 @@ The card shows the latest lowest ask, listed units, the range of lowest asks ove
    | `DISCORD_PUBLIC_KEY` | Yes | Public Key from the same application. |
    | `DISCORD_GUILD_ID` | Yes | Server ID where `/price` is allowed. |
    | `DISCORD_CHANNEL_ID` | No | Restrict `/price` to this channel and its threads. |
+   | `DISCORD_GOLD_EMOJI_ID` / `DISCORD_SILVER_EMOJI_ID` | No | Application emoji IDs for the [gold](docs/coins/gold.png) and [silver](docs/coins/silver.png) icons. Upload them under **Emojis** as `ah_gold` and `ah_silver`, then copy their IDs. The default uses colored circles. |
 
 4. **Connect Discord to the deployment.** Under **General Information**, set **Interactions Endpoint URL** to `https://YOUR-PROJECT.vercel.app/api/interactions`. Use the production URL; the endpoint must be reachable by Discord without a Vercel login. Discord will verify it with a signed ping.
 5. **Register the command.** Locally, copy `.env.example` to `.env`. Fill in `DISCORD_APPLICATION_ID`, `DISCORD_GUILD_ID`, and `DISCORD_TOKEN` (from the application's **Bot** settings). With [uv](https://docs.astral.sh/uv/) installed, run:

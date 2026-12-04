@@ -89,9 +89,7 @@ async def interactions(request: Request, background: BackgroundTasks) -> dict:
         return private_reply(str(exc))
 
     # Starlette sends the ACK before running this task in the same function invocation.
-    background.add_task(
-        complete_price, price_request, state.market, state.session, config.application_id, token
-    )
+    background.add_task(complete_price, price_request, state.market, state.session, config, token)
     return {"type": DEFERRED_REPLY, "data": {"flags": EPHEMERAL if price_request.private else 0}}
 
 

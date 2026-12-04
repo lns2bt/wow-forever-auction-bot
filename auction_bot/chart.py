@@ -6,7 +6,7 @@ from threading import Lock
 from .market import HOUR_MS, PERIODS
 
 BACKGROUND = "#171b23"
-LABEL = "#b6c0d0"
+LABEL = "#dbe4f3"
 GOLD = "#fac660"
 _render_lock = Lock()
 
@@ -24,10 +24,8 @@ def _render_chart(points: list[tuple[int, int | None]], snapshot: int, hours: in
     highest = max(ask for _, ask in points if ask is not None)
     if highest >= 10_000:
         scale, unit = 10_000, "gold"
-    elif highest >= 100:
-        scale, unit = 100, "silver"
     else:
-        scale, unit = 1, "copper"
+        scale, unit = 100, "silver"
 
     times, prices = [], []
     previous = None
@@ -40,22 +38,23 @@ def _render_chart(points: list[tuple[int, int | None]], snapshot: int, hours: in
         prices.append(ask / scale if ask is not None else nan)
         previous = timestamp
 
-    figure = Figure(figsize=(6.1, 1.95), dpi=120, facecolor=BACKGROUND)
+    figure = Figure(figsize=(6.1, 2.2), dpi=120, facecolor=BACKGROUND)
     axis = figure.add_subplot(facecolor=BACKGROUND)
-    axis.plot(times, prices, color=GOLD, linewidth=1.5, marker=".", markersize=2.8)
+    axis.plot(times, prices, color=GOLD, linewidth=1.65, marker=".", markersize=2.8)
     axis.set_xlim(
         datetime.fromtimestamp((snapshot - hours * HOUR_MS) / 1000, UTC),
         datetime.fromtimestamp(snapshot / 1000, UTC),
     )
     axis.set_ylim(bottom=max(axis.get_ylim()[0], 0))
     axis.set_title(
-        f"Lowest ask per unit  /  {PERIODS[hours]}  /  {unit}  /  UTC",
+        f"Lowest ask per unit · {PERIODS[hours]} · {unit} · UTC",
         loc="left",
-        color=LABEL,
-        fontsize=9,
+        color=GOLD,
+        fontsize=11.5,
+        fontweight="bold",
         pad=10,
     )
-    axis.yaxis.set_major_locator(ticker.MaxNLocator(nbins=4, integer=scale == 1))
+    axis.yaxis.set_major_locator(ticker.MaxNLocator(nbins=4))
     axis.ticklabel_format(axis="y", useOffset=False, style="plain")
     if hours == 24:
         axis.xaxis.set_major_locator(dates.HourLocator(interval=6, tz=UTC))
@@ -63,8 +62,8 @@ def _render_chart(points: list[tuple[int, int | None]], snapshot: int, hours: in
     else:
         axis.xaxis.set_major_locator(dates.DayLocator(interval=max(1, hours // 144), tz=UTC))
         axis.xaxis.set_major_formatter(dates.DateFormatter("%d %b", tz=UTC))
-    axis.grid(axis="y", color="#303847", linewidth=0.7)
-    axis.tick_params(axis="both", colors=LABEL, labelsize=8, length=0, pad=5)
+    axis.grid(axis="y", color="#354052", linewidth=0.7)
+    axis.tick_params(axis="both", colors=LABEL, labelsize=10.5, length=0, pad=5)
     for spine in axis.spines.values():
         spine.set_visible(False)
 

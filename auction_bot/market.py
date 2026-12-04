@@ -46,13 +46,6 @@ def search_key(name: str) -> str:
     return " ".join(name.casefold().split())
 
 
-def format_price(copper: int) -> str:
-    gold, remainder = divmod(copper, 10_000)
-    silver, copper = divmod(remainder, 100)
-    coins = (f"{amount:,}{unit}" for amount, unit in zip((gold, silver, copper), "gsc") if amount)
-    return " ".join(coins) or "0c"
-
-
 class MarketClient:
     def __init__(
         self, session: aiohttp.ClientSession, shared_cache: AsyncRuntimeCache | None = None

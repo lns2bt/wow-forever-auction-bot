@@ -105,11 +105,11 @@ def test_ack_is_sent_before_price_work(key, monkeypatch, private):
     ]
     events = []
 
-    async def complete(request, market, session, application_id, token):
+    async def complete(request, market, session, config, token):
         events.append("price")
         assert request.item_id == 2589 and request.quantity == 20
         assert request.view == "summary" and request.private is private
-        assert application_id == "100" and token == "test-interaction"
+        assert config.application_id == "100" and token == "test-interaction"
 
     async def observable_app(scope, receive, send):
         async def record(message):
