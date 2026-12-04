@@ -24,7 +24,7 @@
 
 The card follows the Auction House website's quote header: item and market activity on the left, the latest lowest ask, next ask, gap and vendor bid on the right. It also shows listed supply and the number of inferred sales in 24 hours. Prices use `g`, `s`, and `c` for gold, silver, and copper (for example, `2g 65s 97c`). The trend compares the first and last available asks in the selected period. Gaps in the line chart represent missing asks or snapshots.
 
-The Discord embed shows the item icon, the linked item name, and the current price and period trend as text. Price text colors depend on the Discord client. The market card and chart appear below as an image with a text description. `Summary only` keeps the compact quote header and drops the chart. The card uses [Inter](https://rsms.me/inter/), distributed under the [SIL Open Font License](auction_bot/fonts/OFL.txt).
+The Discord embed shows the linked item name, with the current price and period trend on one line. The item icon, colored prices, and chart appear below in the market card. `Summary only` keeps the compact quote header and drops the chart. The card uses [Inter](https://rsms.me/inter/), distributed under the [SIL Open Font License](auction_bot/fonts/OFL.txt).
 
 Prices are per unit unless a total is shown. The order book exposes up to 60 price levels; if they cannot cover the requested quantity, the bot reports the shortfall instead of extrapolating. These are listing prices at the source snapshot, not sale prices or guaranteed fills.
 

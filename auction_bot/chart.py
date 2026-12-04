@@ -13,7 +13,7 @@ HEIGHT = 276
 FONT_DIR = Path(__file__).with_name("fonts")
 BACKGROUND = "#171716"
 LABEL = "#c3c2b7"
-GOLD = "#e8bd55"
+GOLD = "#ffda65"
 _render_lock = Lock()
 
 

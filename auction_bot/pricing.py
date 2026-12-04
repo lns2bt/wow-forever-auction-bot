@@ -6,7 +6,6 @@ import aiohttp
 
 from .card import (
     item_details,
-    money_parts,
     money_text,
     relative_change,
     render_price_card,
@@ -124,26 +123,22 @@ def price_embed(
     item = history.item
     item_id = item["id"]
     if history.ask is not None:
-        latest = f"\n{colored_price(history.ask)}"
+        latest = money_text(history.ask)
     elif history.listed == 0:
-        latest = " Not listed"
+        latest = "Not listed"
     else:
-        latest = " Unavailable"
+        latest = "Unavailable"
 
     label = PERIODS[request.period]
     trend, color = price_trend(asks)
     embed = {
         "title": item.get("name") or f"Item #{item_id}",
         "url": f"{ORIGIN}/m/{MARKET_KEY}/{item_id}",
-        "description": (
-            f"**Lowest ask per unit:**{latest}\n**{label} trend:** {trend or 'Not enough data'}"
-        ),
+        "description": f"Lowest ask: **{latest}** · {label}: {trend or 'Not enough data'}",
         "color": color,
         "timestamp": datetime.fromtimestamp(history.snapshot / 1000, UTC).isoformat(),
         "footer": {"text": f"{MARKET_NAME} · auctionhouse.tk.gg · Snapshot"},
     }
-    if item.get("icon"):
-        embed["thumbnail"] = {"url": item["icon"]}
     if with_image:
         embed["image"] = {"url": "attachment://price.png"}
         return embed
@@ -173,20 +168,6 @@ def price_embed(
 
     embed["fields"] = fields
     return embed
-
-
-def colored_price(copper: int) -> str:
-    # Discord only accepts text colors in ANSI code blocks. Use its standard
-    # yellow/gray for gold/silver; copper needs an RGB color.
-    parts = []
-    for amount, unit, color in money_parts(copper):
-        if unit == "c":
-            red, green, blue = bytes.fromhex(color[1:])
-            code = f"38;2;{red};{green};{blue}"
-        else:
-            code = "33" if unit == "g" else "37"
-        parts.append(f"\x1b[{code}m{amount}{unit}\x1b[0m")
-    return f"```ansi\n{' '.join(parts)}\n```"
 
 
 def price_trend(asks: list[int]) -> tuple[str | None, int]:
