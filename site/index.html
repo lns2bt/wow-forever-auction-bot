@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#111312">
+  <meta name="description" content="WoW Forever auction house prices and charts, right in Discord. Built for EU Horde PvP.">
+  <title>WoW Forever Auction Bot — Auction prices in Discord</title>
+  <link rel="icon" type="image/svg+xml" href="/mark.svg">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/demo.js" defer></script>
+</head>
+<body>
+  <header class="masthead wrap">
+    <a class="brand" href="/">
+      <img src="/mark.svg" alt="" width="34" height="34">
+      <span>AUCTION BOT <small>WOW FOREVER</small></span>
+    </a>
+    <a class="source" href="https://github.com/lns2bt/wow-forever-auction-bot">GitHub <span aria-hidden="true">↗</span></a>
+  </header>
+
+  <main class="wrap">
+    <section class="hero" aria-labelledby="headline">
+      <div class="intro">
+        <p class="eyebrow"><span class="market-dot"></span> EU HORDE PVP <span class="divider">/</span> EU-2-113</p>
+        <h1 id="headline">Auction prices.<br><em>Right in Discord.</em></h1>
+        <p class="lede">Look up an item, see what it’s listed for, and share its price history in your guild’s chat.</p>
+        <div class="actions">
+          <a class="button" href="https://github.com/lns2bt/wow-forever-auction-bot#deploy-to-vercel">Setup guide <span aria-hidden="true">↗</span></a>
+          <a class="text-link" href="https://auctionhouse.tk.gg/m/eu-2-113">Open the market <span aria-hidden="true">↗</span></a>
+        </div>
+      </div>
+
+      <section class="demo" aria-label="Interactive price command example">
+        <div class="demo-top">
+          <p class="command"><strong>/price</strong> <span>item:</span> Arcanite Bar</p>
+          <span class="sample">SAMPLE DATA</span>
+        </div>
+        <div class="reply">
+          <div class="item-header">
+            <i class="ingot" aria-hidden="true">
+              <svg viewBox="0 0 42 42" width="32" height="32" fill="none">
+                <path d="M7 25l8-12h14l7 10-7 7H12z" fill="#aaa0ff"/>
+                <path d="M7 25l5 5h17l7-7H18z" fill="#7465c4"/>
+                <path d="M15 13l3 10H7zm14 0l7 10H18z" fill="#c6bdff"/>
+                <path d="M18 23h18l-7 7H12z" fill="#8172cf"/>
+              </svg>
+            </i>
+            <div>
+              <h2>Arcanite Bar</h2>
+              <p>Trade Goods · Metal &amp; Stone · ID 12360</p>
+            </div>
+          </div>
+          <dl class="stats">
+            <div><dt>Lowest ask / unit</dt><dd>48g 20s</dd></div>
+            <div><dt>Units listed</dt><dd>124</dd></div>
+            <div aria-live="polite"><dt id="range-label">7d ask range</dt><dd id="ask-range">42g 50s – 61g</dd></div>
+          </dl>
+          <div class="panel">
+            <div class="panel-top">
+              <p>Lowest ask <span>· gold</span></p>
+              <div class="periods" role="group" aria-label="Example chart period">
+                <button type="button" data-period="24h" aria-pressed="false">24h</button>
+                <button type="button" data-period="7d" aria-pressed="true">7d</button>
+                <button type="button" data-period="14d" aria-pressed="false">14d</button>
+                <button type="button" data-period="30d" aria-pressed="false">30d</button>
+              </div>
+            </div>
+            <svg id="chart" viewBox="0 0 440 150" role="img" aria-labelledby="chart-label">
+              <title id="chart-label">Sample 7-day lowest ask in gold</title>
+              <defs>
+                <linearGradient id="chart-fill" x2="0" y2="1">
+                  <stop stop-color="#f6c873" stop-opacity=".24"/>
+                  <stop offset="1" stop-color="#f6c873" stop-opacity="0"/>
+                </linearGradient>
+              </defs>
+              <path class="grid" d="M28 10H434 M28 46H434 M28 82H434 M28 118H434"/>
+              <g class="tick-labels">
+                <text x="1" y="14">70</text><text x="1" y="50">60</text>
+                <text x="1" y="86">50</text><text x="1" y="122">40</text>
+                <text id="start-label" x="28" y="144">7 days ago</text>
+                <text x="434" y="144" text-anchor="end">Latest snapshot</text>
+              </g>
+              <path id="area" fill="url(#chart-fill)" d="M28 78 46 88 65 68 83 92 102 109 120 89 139 93 157 74 176 91 194 59 213 42 231 63 250 81 268 71 287 98 305 88 324 92 342 66 361 77 379 66 398 84 416 79 434 88 V118H28Z"/>
+              <path id="line" class="price-line" d="M28 78 46 88 65 68 83 92 102 109 120 89 139 93 157 74 176 91 194 59 213 42 231 63 250 81 268 71 287 98 305 88 324 92 342 66 361 77 379 66 398 84 416 79 434 88"/>
+              <circle id="latest" cx="434" cy="88" r="3.5"/>
+            </svg>
+          </div>
+          <p class="reply-foot"><span class="market-dot"></span> EU Horde PvP <span>·</span> Illustrative hourly snapshots</p>
+        </div>
+      </section>
+    </section>
+
+    <section class="features" aria-label="Command options">
+      <article>
+        <span class="feature-index">01 / LOOK UP</span>
+        <h2>Find the right item</h2>
+        <p>Type an English name for autocomplete, or go straight to the item ID.</p>
+        <code>/price item:12360</code>
+      </article>
+      <article>
+        <span class="feature-index">02 / PLAN A BUY</span>
+        <h2>Price a whole stack</h2>
+        <p>Estimate the cost of several units using the cheapest prices in the order book.</p>
+        <code>/price item:12360 quantity:20</code>
+      </article>
+      <article>
+        <span class="feature-index">03 / KEEP IT TIDY</span>
+        <h2>Pick who sees it</h2>
+        <p>Share the chart in chat, choose a text summary, or get a reply only you can see.</p>
+        <code>/price item:12360 private:true</code>
+      </article>
+    </section>
+  </main>
+
+  <footer class="footer wrap">
+    <p>Market data from <a href="https://auctionhouse.tk.gg/data/">auctionhouse.tk.gg</a>. Prices are snapshot asks.</p>
+    <p>Unofficial community project.</p>
+  </footer>
+</body>
+</html>

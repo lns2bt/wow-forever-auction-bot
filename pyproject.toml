@@ -1,0 +1,28 @@
+[project]
+name = "wow-forever-auction-bot"
+version = "0.2.0"
+description = "Discord price charts for the WoW Forever EU Horde PvP auction house"
+requires-python = ">=3.12"
+dependencies = [
+    "aiohttp>=3.12,<4",
+    "cachetools>=6.2,<8",
+    "fastapi>=0.165,<1",
+    "matplotlib>=3.10,<4",
+    "pynacl>=1.6,<2",
+    "vercel-cache>=0.8,<1",
+]
+
+[dependency-groups]
+dev = [
+    "httpx>=0.28,<1",
+    "pytest>=9,<10",
+    "ruff>=0.15,<1",
+    "uvicorn>=0.38,<1",
+]
+
+[tool.ruff]
+line-length = 100
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

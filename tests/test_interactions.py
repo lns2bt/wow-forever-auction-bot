@@ -1,0 +1,134 @@
+import asyncio
+import json
+from time import time
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from nacl.signing import SigningKey
+
+import app as service
+from auction_bot.market import ItemMatch
+
+ENDPOINT = "/api/interactions"
+
+
+@pytest.fixture
+def key(monkeypatch):
+    signing_key = SigningKey.generate()
+    monkeypatch.setenv("DISCORD_PUBLIC_KEY", signing_key.verify_key.encode().hex())
+    monkeypatch.setenv("DISCORD_APPLICATION_ID", "100")
+    monkeypatch.setenv("DISCORD_GUILD_ID", "200")
+    monkeypatch.setenv("DISCORD_CHANNEL_ID", "300")
+    monkeypatch.delenv("VERCEL", raising=False)
+    return signing_key
+
+
+def signed(key, payload, *, age=0):
+    body = json.dumps(payload).encode()
+    timestamp = str(int(time()) - age)
+    signature = key.sign(timestamp.encode() + body).signature.hex()
+    return {
+        "content": body,
+        "headers": {"X-Signature-Ed25519": signature, "X-Signature-Timestamp": timestamp},
+    }
+
+
+def price_payload(*, channel_id="300", interaction_type=2):
+    return {
+        "type": interaction_type,
+        "application_id": "100",
+        "guild_id": "200",
+        "channel_id": channel_id,
+        "token": "test-interaction",
+        "data": {"name": "price", "options": [{"name": "item", "value": "2589"}]},
+    }
+
+
+def test_ping_requires_a_fresh_signature_for_the_original_body(key):
+    with TestClient(service.app) as client:
+        pong = client.post(ENDPOINT, **signed(key, {"type": 1}))
+        assert pong.json() == {"type": 1}
+        assert client.post(ENDPOINT, json={"type": 1}).status_code == 401
+        assert client.post(ENDPOINT, **signed(key, {"type": 1}, age=301)).status_code == 401
+        tampered = signed(key, {"type": 1})
+        tampered["content"] += b"\n"
+        assert client.post(ENDPOINT, **tampered).status_code == 401
+
+
+def test_channel_restriction_after_signature_verification(key):
+    with TestClient(service.app) as client:
+        reply = client.post(ENDPOINT, **signed(key, price_payload(channel_id="999"))).json()
+        assert reply["type"] == 4
+        assert reply["data"]["flags"] == 64
+        assert "<#300>" in reply["data"]["content"]
+
+
+def test_autocomplete_replies_with_ids_and_allows_threads(key):
+    payload = price_payload(channel_id="301", interaction_type=4)
+    payload["channel"] = {"id": "301", "parent_id": "300"}
+    payload["data"]["options"] = [{"name": "item", "value": "linen", "focused": True}]
+    with TestClient(service.app) as client:
+        search = AsyncMock(return_value=[ItemMatch(2589, "Linen Cloth")])
+        service.app.state.market = SimpleNamespace(search=search)
+        reply = client.post(ENDPOINT, **signed(key, payload)).json()
+    assert reply == {
+        "type": 8,
+        "data": {"choices": [{"name": "Linen Cloth (2589)", "value": "2589"}]},
+    }
+    search.assert_awaited_once_with("linen")
+
+
+def test_cold_autocomplete_warms_catalog_after_returning_no_choices(key, monkeypatch):
+    payload = price_payload(interaction_type=4)
+    payload["data"]["options"][0]["focused"] = True
+    with TestClient(service.app) as client:
+        monkeypatch.setattr(service, "CATALOG_DEADLINE", 0.1)
+        warm_catalog = AsyncMock()
+        search = AsyncMock(side_effect=TimeoutError)
+        service.app.state.market = SimpleNamespace(search=search, warm_catalog=warm_catalog)
+        reply = client.post(ENDPOINT, **signed(key, payload)).json()
+    assert reply == {"type": 8, "data": {"choices": []}}
+    warm_catalog.assert_awaited_once()
+
+
+@pytest.mark.parametrize("private", [False, True])
+def test_ack_is_sent_before_price_work(key, monkeypatch, private):
+    payload = price_payload(channel_id="301")
+    payload["channel"] = {"id": "301", "parent_id": "300"}
+    payload["data"]["options"] += [
+        {"name": "private", "value": private},
+        {"name": "quantity", "value": 20},
+        {"name": "view", "value": "summary"},
+    ]
+    events = []
+
+    async def complete(request, market, session, application_id, token):
+        events.append("price")
+        assert request.item_id == 2589 and request.quantity == 20
+        assert request.view == "summary" and request.private is private
+        assert application_id == "100" and token == "test-interaction"
+
+    async def observable_app(scope, receive, send):
+        async def record(message):
+            if message["type"] == "http.response.body":
+                events.append("ack")
+            await send(message)
+
+        await service.app(scope, receive, record)
+
+    async def call():
+        async with (
+            service.lifespan(service.app),
+            httpx.AsyncClient(
+                base_url="http://test.local", transport=httpx.ASGITransport(app=observable_app)
+            ) as client,
+        ):
+            return await client.post(ENDPOINT, **signed(key, payload))
+
+    monkeypatch.setattr(service, "complete_price", complete)
+    response = asyncio.run(call())
+    assert response.json() == {"type": 5, "data": {"flags": 64 if private else 0}}
+    assert events == ["ack", "price"]

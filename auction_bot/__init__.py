@@ -1,0 +1,1 @@
+"""WoW Forever Auction Bot."""
