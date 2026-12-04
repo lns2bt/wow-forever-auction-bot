@@ -8,6 +8,7 @@ dependencies = [
     "cachetools>=6.2,<8",
     "fastapi>=0.165,<1",
     "matplotlib>=3.10,<4",
+    "pillow>=12,<14",
     "pynacl>=1.6,<2",
     "vercel-cache>=0.8,<1",
 ]

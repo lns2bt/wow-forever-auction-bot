@@ -4,9 +4,17 @@ from datetime import UTC, datetime
 
 import aiohttp
 
-from .chart import render_chart
+from .card import (
+    item_details,
+    money_parts,
+    money_text,
+    relative_change,
+    render_price_card,
+    sales_lines,
+    trend_label,
+)
 from .commands import PriceRequest
-from .discord_http import CoinIcons, DiscordConfig, edit_reply
+from .discord_http import CoinIcons, DiscordConfig, ReplyImage, edit_reply
 from .market import (
     HOUR_MS,
     MARKET_KEY,
@@ -33,22 +41,22 @@ async def complete_price(
     token: str,
 ) -> None:
     try:
-        message, chart = await make_price_reply(request, market, config.coins)
+        message, image = await make_price_reply(request, market, config.coins)
     except MarketError:
-        message, chart = (
+        message, image = (
             {"content": "Auction House is temporarily unavailable. Try again shortly."},
             None,
         )
     except Exception:
         log.exception("Could not build the price reply")
-        message, chart = {"content": "Could not build the price reply. Try again shortly."}, None
+        message, image = {"content": "Could not build the price reply. Try again shortly."}, None
 
-    await edit_reply(session, config.application_id, token, message, chart)
+    await edit_reply(session, config.application_id, token, message, image)
 
 
 async def make_price_reply(
     request: PriceRequest, market: MarketClient, coins: CoinIcons
-) -> tuple[dict, bytes | None]:
+) -> tuple[dict, ReplyImage | None]:
     item_id = request.item_id
     if item_id is None:
         matches = await market.search(request.item)
@@ -72,15 +80,45 @@ async def make_price_reply(
     points = [(time, ask) for time, ask in history.points if cutoff <= time <= history.snapshot]
     asks = [ask for _, ask in points if ask is not None]
     embed = price_embed(history, request, asks, coins)
-    chart = None
-    if asks and request.view == "chart":
-        try:
-            chart = await asyncio.to_thread(render_chart, points, history.snapshot, request.period)
-        except Exception:
-            log.exception("Could not render the chart for item %s", item_id)
-        else:
-            embed["image"] = {"url": "attachment://price.png"}
-    return {"embeds": [embed]}, chart
+    estimate = (
+        f"Estimated cost · {request.quantity:,} units: {estimate_cost(history, request.quantity)}"
+        if request.quantity is not None
+        else None
+    )
+    try:
+        icon = await market.item_icon(history.item.get("icon"))
+        data = await asyncio.to_thread(
+            render_price_card,
+            history,
+            request.period,
+            points,
+            asks,
+            icon,
+            estimate,
+            show_chart=request.view == "chart",
+        )
+    except Exception:
+        log.exception("Could not render the price card for item %s", item_id)
+        return {"embeds": [embed]}, None
+
+    details = [
+        embed["title"],
+        item_details(history.item),
+        f"Lowest ask: {money_text(history.ask)}",
+        *sales_lines(history),
+        f"Next ask: {money_text(history.next_ask)}",
+        f"Vendor bid: {money_text(history.item.get('sell') or None)}",
+    ]
+    if len(asks) >= 2:
+        details.append(f"{PERIODS[request.period]} trend: {trend_label(asks)[0]}")
+        details.append(f"Ask range: {money_text(min(asks))} – {money_text(max(asks))}")
+    if estimate:
+        details.append(estimate)
+    image_embed = {key: embed[key] for key in ("color", "timestamp", "footer")}
+    image_embed["image"] = {"url": "attachment://price.png"}
+    link = {"type": 2, "style": 5, "label": "Open in Auction House", "url": embed["url"]}
+    message = {"embeds": [image_embed], "components": [{"type": 1, "components": [link]}]}
+    return message, ReplyImage(data, ". ".join(part for part in details if part))
 
 
 def price_embed(
@@ -140,15 +178,11 @@ def price_embed(
 
 
 def format_price(copper: int, coins: CoinIcons) -> str:
-    # Keep a visible "less than one silver" result for positive sub-silver prices.
-    if 0 < copper < 100:
-        return f"**<1s** {coins.silver}"
-    gold, silver = divmod(copper // 100, 100)
-    if gold and silver:
-        return f"**{gold:,}g** {coins.gold} **{silver}s** {coins.silver}"
-    if gold:
-        return f"**{gold:,}g** {coins.gold}"
-    return f"**{silver}s** {coins.silver}"
+    icons = {"g": coins.gold, "s": coins.silver}
+    return " ".join(
+        f"**{amount}{unit}**\N{NO-BREAK SPACE}{icons[unit]}"
+        for amount, unit, _ in money_parts(copper)
+    )
 
 
 def price_trend(asks: list[int]) -> tuple[str | None, int]:
@@ -160,14 +194,14 @@ def price_trend(asks: list[int]) -> tuple[str | None, int]:
     if first == 0:
         return "🟢 **Up**", GREEN
 
-    change = (last - first) / first * 100
+    change = relative_change(first, last)
     direction = "Up" if change > 0 else "Down"
     magnitude = f"{abs(change):,.1f}%" if abs(change) >= 0.1 else "<0.1%"
     indicator, color = ("🟢", GREEN) if change > 0 else ("🔴", RED)
     return f"{indicator} **{direction} {magnitude}**", color
 
 
-def estimate_cost(history: ItemHistory, quantity: int, coins: CoinIcons) -> str:
+def estimate_cost(history: ItemHistory, quantity: int, coins: CoinIcons | None = None) -> str:
     if history.book is None:
         return "No order book for the latest snapshot."
 
@@ -178,7 +212,8 @@ def estimate_cost(history: ItemHistory, quantity: int, coins: CoinIcons) -> str:
         total += taken * price
         remaining -= taken
         if remaining == 0:
-            return f"{format_price(total, coins)} at the snapshot's lowest offers"
+            price = money_text(total) if coins is None else format_price(total, coins)
+            return f"{price} at the snapshot's lowest offers"
 
     visible = quantity - remaining
     if history.more_price_levels:

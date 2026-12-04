@@ -2,7 +2,10 @@ import asyncio
 import logging
 from contextlib import suppress
 from dataclasses import dataclass
+from itertools import repeat
+from math import ceil
 from time import time
+from urllib.parse import urlsplit
 
 import aiohttp
 from cachetools import TTLCache
@@ -32,6 +35,31 @@ class ItemMatch:
 
 
 @dataclass(frozen=True)
+class TradingStats:
+    sold_24h: int | None
+    average_paid: int | None
+    sales_hours: int
+    measured_hours: int
+    days_of_supply: float | None
+
+    def activity(self, units: int | None, auctions: int | None) -> str:
+        # Match the source's labels using its snapshot counts and sales cadence.
+        threshold = min(10, ceil(0.4 * self.measured_hours))
+        active = self.sold_24h and (
+            self.sales_hours >= threshold or (self.sold_24h >= 100 and self.sales_hours >= 2)
+        )
+        if active:
+            return "Active"
+        if units == 0 and not self.sold_24h:
+            return "Not listed"
+        if units and auctions is not None and auctions <= 2:
+            return "Thin"
+        if self.sold_24h is None:
+            return "New"
+        return "Slow" if self.sold_24h else "Stagnant"
+
+
+@dataclass(frozen=True)
 class ItemHistory:
     item: dict
     snapshot: int
@@ -40,6 +68,9 @@ class ItemHistory:
     listed: int | None
     book: list[tuple[int, int]] | None
     more_price_levels: bool
+    next_ask: int | None
+    auctions: int | None
+    trading: TradingStats
 
 
 def search_key(name: str) -> str:
@@ -53,6 +84,7 @@ class MarketClient:
         self._session = session
         self._shared_cache = shared_cache
         self._cache = TTLCache(maxsize=128, ttl=CACHE_SECONDS)
+        self._icons = TTLCache(maxsize=128, ttl=86_400)
         self._pending: dict[str, asyncio.Task] = {}
         self._download_slot = asyncio.Semaphore(1)
 
@@ -91,6 +123,36 @@ class MarketClient:
         except (ValueError, LookupError, TypeError) as exc:
             log.warning("Invalid item history for %s", item_id)
             raise MarketError("Auction House returned an invalid item history.") from exc
+
+    async def item_icon(self, url: str | None) -> bytes | None:
+        if not url:
+            return None
+        parsed = urlsplit(url)
+        if (
+            parsed.scheme != "https"
+            or parsed.netloc != "render.worldofwarcraft.com"
+            or "/icons/" not in parsed.path
+        ):
+            return None
+        cached = self._icons.get(url)
+        if cached is not None:
+            return cached
+        try:
+            async with self._session.get(
+                url, timeout=aiohttp.ClientTimeout(total=2), allow_redirects=False
+            ) as response:
+                if response.status != 200 or not response.content_type.startswith("image/"):
+                    return None
+                image = bytearray()
+                async for chunk in response.content.iter_chunked(16_384):
+                    image.extend(chunk)
+                    if len(image) > 256_000:
+                        return None
+                icon = bytes(image)
+                self._icons[url] = icon
+                return icon
+        except (aiohttp.ClientError, TimeoutError):
+            return None
 
     async def _get(self, path: str) -> dict | None:
         entry = self._cache.get(path)
@@ -184,10 +246,61 @@ class MarketClient:
         if points and points[-1][0] == snapshot:
             ask = points[-1][1]
             listed = series["listed"][-1]
+            next_ask = series["ask2"][-1] if series.get("ask2") else None
+            auctions = series["listings"][-1] if series.get("listings") else None
         elif book is not None:
             ask = book[0][0] if book else None
             listed = None if book else 0
+            next_ask = None
+            auctions = None
         else:
             ask, listed = None, None
+            next_ask, auctions = None, None
+        if next_ask is None and book and len(book) > 1:
+            next_ask = book[1][0]
+        trading = MarketClient._trading_stats(series, snapshot, listed)
 
-        return ItemHistory(data["item"], snapshot, points, ask, listed, book, data["bookMore"] > 0)
+        return ItemHistory(
+            data["item"],
+            snapshot,
+            points,
+            ask,
+            listed,
+            book,
+            data["bookMore"] > 0,
+            next_ask,
+            auctions,
+            trading,
+        )
+
+    @staticmethod
+    def _trading_stats(series: dict, snapshot: int, listed: int | None) -> TradingStats:
+        window = snapshot - 24 * HOUR_MS
+        week = snapshot - 168 * HOUR_MS
+        sales = []
+        week_sales = []
+        for timestamp, sold, value in zip(
+            series["t"], series.get("sold", []), series.get("value", repeat(None))
+        ):
+            if sold is None or not week < timestamp <= snapshot:
+                continue
+            week_sales.append(sold)
+            if timestamp > window:
+                sales.append((sold, value))
+        volume = sum(sold for sold, _ in sales)
+        priced_sales = [(sold, value) for sold, value in sales if sold > 0 and value is not None]
+        priced_units = sum(sold for sold, _ in priced_sales)
+        average = (
+            round(sum(value for _, value in priced_sales) / priced_units) if priced_units else None
+        )
+        weekly_volume = sum(week_sales)
+        supply = (
+            listed * len(week_sales) / (weekly_volume * 24) if listed and weekly_volume else None
+        )
+        return TradingStats(
+            volume if sales else None,
+            average,
+            sum(sold > 0 for sold, _ in sales),
+            len(sales),
+            supply,
+        )

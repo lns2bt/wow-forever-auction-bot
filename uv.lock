@@ -1646,6 +1646,7 @@ dependencies = [
     { name = "cachetools" },
     { name = "fastapi" },
     { name = "matplotlib" },
+    { name = "pillow" },
     { name = "pynacl" },
     { name = "vercel-cache" },
 ]
@@ -1664,6 +1665,7 @@ requires-dist = [
     { name = "cachetools", specifier = ">=6.2,<8" },
     { name = "fastapi", specifier = ">=0.165,<1" },
     { name = "matplotlib", specifier = ">=3.10,<4" },
+    { name = "pillow", specifier = ">=12,<14" },
     { name = "pynacl", specifier = ">=1.6,<2" },
     { name = "vercel-cache", specifier = ">=0.8,<1" },
 ]

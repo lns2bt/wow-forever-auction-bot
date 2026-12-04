@@ -102,25 +102,31 @@ def private_reply(content: str) -> dict:
     }
 
 
+@dataclass(frozen=True)
+class ReplyImage:
+    data: bytes
+    description: str
+
+
 async def edit_reply(
     session: aiohttp.ClientSession,
     application_id: str,
     token: str,
     message: dict,
-    chart: bytes | None = None,
+    image: ReplyImage | None = None,
 ) -> None:
     # PATCH the original reply so repeated deliveries cannot post extra messages.
     url = f"{API}/webhooks/{application_id}/{quote(token, safe='')}/messages/@original"
     payload = {**message, "allowed_mentions": NO_MENTIONS}
-    if chart is None:
+    if image is None:
         body = {"json": payload}
     else:
         payload["attachments"] = [
-            {"id": 0, "filename": "price.png", "description": "Lowest unit ask over time"}
+            {"id": 0, "filename": "price.png", "description": image.description[:1024]}
         ]
         form = aiohttp.FormData()
         form.add_field("payload_json", json.dumps(payload))
-        form.add_field("files[0]", chart, filename="price.png", content_type="image/png")
+        form.add_field("files[0]", image.data, filename="price.png", content_type="image/png")
         body = {"data": form}
 
     try:
