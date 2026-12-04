@@ -31,28 +31,11 @@ def discord_id(setting: str, *, optional: bool = False) -> str | None:
 
 
 @dataclass(frozen=True)
-class CoinIcons:
-    gold: str = "🟡"
-    silver: str = "⚪"
-
-    @classmethod
-    def from_env(cls) -> "CoinIcons":
-        defaults = cls()
-        gold_id = discord_id("DISCORD_GOLD_EMOJI_ID", optional=True)
-        silver_id = discord_id("DISCORD_SILVER_EMOJI_ID", optional=True)
-        return cls(
-            gold=f"<:ah_gold:{gold_id}>" if gold_id else defaults.gold,
-            silver=f"<:ah_silver:{silver_id}>" if silver_id else defaults.silver,
-        )
-
-
-@dataclass(frozen=True)
 class DiscordConfig:
     application_id: str
     guild_id: str
     channel_id: str | None
     verify_key: VerifyKey
-    coins: CoinIcons
 
     @classmethod
     def from_env(cls) -> "DiscordConfig | None":
@@ -71,7 +54,6 @@ class DiscordConfig:
             guild_id=discord_id("DISCORD_GUILD_ID"),
             channel_id=discord_id("DISCORD_CHANNEL_ID", optional=True),
             verify_key=verify_key,
-            coins=CoinIcons.from_env(),
         )
 
     def valid_signature(self, body: bytes, timestamp: str, signature: str) -> bool:

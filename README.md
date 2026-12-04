@@ -22,7 +22,7 @@
 | `view` | `Chart and summary` (default) or `Summary only`. |
 | `private` | Show the result only to you. Replies are public by default. |
 
-The card follows the Auction House website's quote header: item and market activity on the left, the latest lowest ask, next ask, gap and vendor bid on the right. It also shows listed supply and the number of inferred sales in 24 hours. Amounts show whole gold and silver only; positive offers under one silver appear as `<1s`. The trend compares the first and last available asks in the selected period, using exact source prices. Gaps in the chart represent missing asks or snapshots.
+The card follows the Auction House website's quote header: item and market activity on the left, the latest lowest ask, next ask, gap and vendor bid on the right. It also shows listed supply and the number of inferred sales in 24 hours. Prices use `g`, `s`, and `c` for gold, silver, and copper (for example, `2g 65s 97c`). The trend compares the first and last available asks in the selected period. Gaps in the line chart represent missing asks or snapshots.
 
 The card is rendered as an image with a text description and a link to the original item page. `Summary only` keeps the compact quote header and drops the chart. The card uses [Inter](https://rsms.me/inter/), distributed under the [SIL Open Font License](auction_bot/fonts/OFL.txt).
 
@@ -40,7 +40,6 @@ Prices are per unit unless a total is shown. The order book exposes up to 60 pri
    | `DISCORD_PUBLIC_KEY` | Yes | Public Key from the same application. |
    | `DISCORD_GUILD_ID` | Yes | Server ID where `/price` is allowed. |
    | `DISCORD_CHANNEL_ID` | No | Restrict `/price` to this channel and its threads. |
-   | `DISCORD_GOLD_EMOJI_ID` / `DISCORD_SILVER_EMOJI_ID` | No | Optional coin emoji IDs for the fallback text embed. Upload the [gold](docs/coins/gold.png) and [silver](docs/coins/silver.png) icons under **Emojis** as `ah_gold` and `ah_silver`, then copy their IDs. |
 
 4. **Connect Discord to the deployment.** Under **General Information**, set **Interactions Endpoint URL** to `https://YOUR-PROJECT.vercel.app/api/interactions`. Use the production URL; the endpoint must be reachable by Discord without a Vercel login. Discord will verify it with a signed ping.
 5. **Register the command.** Locally, copy `.env.example` to `.env`. Fill in `DISCORD_APPLICATION_ID`, `DISCORD_GUILD_ID`, and `DISCORD_TOKEN` (from the application's **Bot** settings). With [uv](https://docs.astral.sh/uv/) installed, run:

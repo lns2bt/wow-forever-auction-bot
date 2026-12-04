@@ -6,7 +6,6 @@ import aiohttp
 
 from .card import (
     item_details,
-    money_parts,
     money_text,
     relative_change,
     render_price_card,
@@ -14,7 +13,7 @@ from .card import (
     trend_label,
 )
 from .commands import PriceRequest
-from .discord_http import CoinIcons, DiscordConfig, ReplyImage, edit_reply
+from .discord_http import DiscordConfig, ReplyImage, edit_reply
 from .market import (
     HOUR_MS,
     MARKET_KEY,
@@ -41,7 +40,7 @@ async def complete_price(
     token: str,
 ) -> None:
     try:
-        message, image = await make_price_reply(request, market, config.coins)
+        message, image = await make_price_reply(request, market)
     except MarketError:
         message, image = (
             {"content": "Auction House is temporarily unavailable. Try again shortly."},
@@ -55,7 +54,7 @@ async def complete_price(
 
 
 async def make_price_reply(
-    request: PriceRequest, market: MarketClient, coins: CoinIcons
+    request: PriceRequest, market: MarketClient
 ) -> tuple[dict, ReplyImage | None]:
     item_id = request.item_id
     if item_id is None:
@@ -79,7 +78,7 @@ async def make_price_reply(
     cutoff = history.snapshot - request.period * HOUR_MS
     points = [(time, ask) for time, ask in history.points if cutoff <= time <= history.snapshot]
     asks = [ask for _, ask in points if ask is not None]
-    embed = price_embed(history, request, asks, coins)
+    embed = price_embed(history, request, asks)
     estimate = (
         f"Estimated cost · {request.quantity:,} units: {estimate_cost(history, request.quantity)}"
         if request.quantity is not None
@@ -121,9 +120,7 @@ async def make_price_reply(
     return message, ReplyImage(data, ". ".join(part for part in details if part))
 
 
-def price_embed(
-    history: ItemHistory, request: PriceRequest, asks: list[int], coins: CoinIcons
-) -> dict:
+def price_embed(history: ItemHistory, request: PriceRequest, asks: list[int]) -> dict:
     item = history.item
     item_id = item["id"]
     quality = item.get("q")
@@ -131,7 +128,7 @@ def price_embed(
     details = [quality.title() if quality else None, kind, f"ID {item_id}"]
 
     if history.ask is not None:
-        latest = format_price(history.ask, coins)
+        latest = money_text(history.ask)
     elif history.listed == 0:
         latest = "Not listed"
     else:
@@ -142,7 +139,7 @@ def price_embed(
 
     label = PERIODS[request.period]
     if asks:
-        low, high = format_price(min(asks), coins), format_price(max(asks), coins)
+        low, high = money_text(min(asks)), money_text(max(asks))
         price_range = low if low == high else f"{low} – {high}"
         fields.append({"name": f"{label} ask range", "value": price_range, "inline": True})
     else:
@@ -154,7 +151,7 @@ def price_embed(
         fields.append(
             {
                 "name": f"Estimated cost · {request.quantity:,} units",
-                "value": estimate_cost(history, request.quantity, coins),
+                "value": estimate_cost(history, request.quantity),
             }
         )
 
@@ -177,14 +174,6 @@ def price_embed(
     return embed
 
 
-def format_price(copper: int, coins: CoinIcons) -> str:
-    icons = {"g": coins.gold, "s": coins.silver}
-    return " ".join(
-        f"**{amount}{unit}**\N{NO-BREAK SPACE}{icons[unit]}"
-        for amount, unit, _ in money_parts(copper)
-    )
-
-
 def price_trend(asks: list[int]) -> tuple[str | None, int]:
     if len(asks) < 2:
         return None, GOLD
@@ -201,7 +190,7 @@ def price_trend(asks: list[int]) -> tuple[str | None, int]:
     return f"{indicator} **{direction} {magnitude}**", color
 
 
-def estimate_cost(history: ItemHistory, quantity: int, coins: CoinIcons | None = None) -> str:
+def estimate_cost(history: ItemHistory, quantity: int) -> str:
     if history.book is None:
         return "No order book for the latest snapshot."
 
@@ -212,8 +201,7 @@ def estimate_cost(history: ItemHistory, quantity: int, coins: CoinIcons | None =
         total += taken * price
         remaining -= taken
         if remaining == 0:
-            price = money_text(total) if coins is None else format_price(total, coins)
-            return f"{price} at the snapshot's lowest offers"
+            return f"{money_text(total)} at the snapshot's lowest offers"
 
     visible = quantity - remaining
     if history.more_price_levels:

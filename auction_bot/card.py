@@ -12,6 +12,7 @@ TEXT = "#f0efec"
 SUBTLE = "#c3c2b7"
 MUTED = "#a09f95"
 SILVER = "#c0c4ca"
+COPPER = "#d08a52"
 UP = "#4cc26a"
 DOWN = "#ef7a7a"
 TITLE_COLORS = {
@@ -25,15 +26,12 @@ ACTIVITY_COLORS = {"Active": UP, "Slow": GOLD, "Thin": "#e07a45"}
 
 
 def money_parts(copper: int) -> list[tuple[str, str, str]]:
-    if 0 < copper < 100:
-        return [("<1", "s", SILVER)]
-    gold, silver = divmod(copper // 100, 100)
-    parts = []
-    if gold:
-        parts.append((f"{gold:,}", "g", GOLD))
-    if silver or not gold:
-        parts.append((str(silver), "s", SILVER))
-    return parts
+    gold, remainder = divmod(copper, 10_000)
+    silver, copper = divmod(remainder, 100)
+    parts = [(gold, "g", GOLD), (silver, "s", SILVER), (copper, "c", COPPER)]
+    return [(f"{amount:,}", unit, color) for amount, unit, color in parts if amount] or [
+        ("0", "c", COPPER)
+    ]
 
 
 def money_text(copper: int | None) -> str:
@@ -89,7 +87,12 @@ def trend_label(asks: list[int]) -> tuple[str, str]:
 
 @lru_cache(maxsize=24)
 def font(size: int, *, bold: bool = False) -> ImageFont.FreeTypeFont:
-    return ImageFont.truetype(FONT_DIR / ("Inter-Bold.ttf" if bold else "Inter-Regular.ttf"), size)
+    # Vercel's Python runtime does not provide Pillow's optional libraqm layout engine.
+    return ImageFont.truetype(
+        FONT_DIR / ("Inter-Bold.ttf" if bold else "Inter-Regular.ttf"),
+        size,
+        layout_engine=ImageFont.Layout.BASIC,
+    )
 
 
 def fit(draw: ImageDraw.ImageDraw, text: str, width: int, face: ImageFont.FreeTypeFont) -> str:
@@ -104,15 +107,15 @@ def draw_right(
     draw: ImageDraw.ImageDraw, y: int, runs: list[tuple[str, ImageFont.FreeTypeFont, str]]
 ) -> float:
     right = WIDTH - 20
-    width = sum(draw.textlength(text, font=face, features=["tnum"]) for text, face, _ in runs)
+    width = sum(draw.textlength(text, font=face) for text, face, _ in runs)
     if width > 385:
         runs = [
             (text, face.font_variant(size=max(10, int(face.size * 385 / width))), color)
             for text, face, color in runs
         ]
     for text, face, color in reversed(runs):
-        draw.text((right, y), text, font=face, fill=color, anchor="rs", features=["tnum"])
-        right -= draw.textlength(text, font=face, features=["tnum"])
+        draw.text((right, y), text, font=face, fill=color, anchor="rs")
+        right -= draw.textlength(text, font=face)
     return right
 
 

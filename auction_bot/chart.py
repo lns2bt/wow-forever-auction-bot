@@ -31,8 +31,10 @@ def _render_chart(points: list[tuple[int, int | None]], snapshot: int, hours: in
     highest = max(ask for _, ask in points if ask is not None)
     if highest >= 10_000:
         scale, unit = 10_000, "g"
-    else:
+    elif highest >= 100:
         scale, unit = 100, "s"
+    else:
+        scale, unit = 1, "c"
 
     times, prices = [], []
     previous = None
@@ -47,9 +49,7 @@ def _render_chart(points: list[tuple[int, int | None]], snapshot: int, hours: in
 
     figure = Figure(figsize=(WIDTH / 100, HEIGHT / 100), dpi=100, facecolor=BACKGROUND)
     axis = figure.add_subplot(facecolor=BACKGROUND)
-    axis.step(times, prices, where="post", color=GOLD, linewidth=1.55)
-    # Keep individual observations visible for sparse histories.
-    axis.plot(times, prices, linestyle="none", color=GOLD, marker=".", markersize=2)
+    axis.plot(times, prices, color=GOLD, linewidth=1.55, marker=".", markersize=2)
     axis.set_xlim(
         datetime.fromtimestamp((snapshot - hours * HOUR_MS) / 1000, UTC),
         datetime.fromtimestamp(snapshot / 1000, UTC),
@@ -63,7 +63,7 @@ def _render_chart(points: list[tuple[int, int | None]], snapshot: int, hours: in
         pad=10,
     )
     axis.yaxis.tick_right()
-    axis.yaxis.set_major_locator(ticker.MaxNLocator(nbins=4))
+    axis.yaxis.set_major_locator(ticker.MaxNLocator(nbins=4, integer=scale == 1))
     axis.yaxis.set_major_formatter(
         ticker.FuncFormatter(lambda price, _: f"{price:,.2f}".rstrip("0").rstrip(".") + unit)
     )

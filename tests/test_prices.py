@@ -6,23 +6,21 @@ from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
-from PIL import Image
+from PIL import Image, ImageFont
 
-from auction_bot.card import money_parts, sales_lines
+from auction_bot.card import font, money_parts, money_text, sales_lines
 from auction_bot.commands import DEFAULT_PERIOD, PriceRequest
-from auction_bot.discord_http import CoinIcons, ReplyImage, edit_reply
+from auction_bot.discord_http import ReplyImage, edit_reply
 from auction_bot.market import CATALOG_PATH, HOUR_MS, MarketClient
 from auction_bot.pricing import (
     GREEN,
     RED,
     estimate_cost,
-    format_price,
     make_price_reply,
     price_trend,
 )
 
 SNAPSHOT = 1796339923000
-COINS = CoinIcons()
 HISTORY = {
     "house": {"snapshot": SNAPSHOT},
     "item": {"id": 2589, "name": "Linen Cloth", "q": "COMMON", "sub": "Cloth", "sell": 13},
@@ -42,24 +40,26 @@ HISTORY = {
 
 def test_stack_cost_walks_the_order_book_and_reports_incomplete_depth():
     history = MarketClient._parse_history(HISTORY)
-    assert estimate_cost(history, 4, COINS) == "**1s** ⚪ at the snapshot's lowest offers"
-    assert estimate_cost(history, 7, COINS) == "Only 6 units were listed; total unavailable."
-    assert estimate_cost(replace(history, more_price_levels=True), 7, COINS) == (
+    assert estimate_cost(history, 4) == "1s 8c at the snapshot's lowest offers"
+    assert estimate_cost(history, 7) == "Only 6 units were listed; total unavailable."
+    assert estimate_cost(replace(history, more_price_levels=True), 7) == (
         "Only 6 units in the visible price levels; total unavailable."
     )
-    assert estimate_cost(replace(history, book=None), 7, COINS) == (
+    assert estimate_cost(replace(history, book=None), 7) == (
         "No order book for the latest snapshot."
     )
 
 
-def test_price_format_uses_coin_icons_and_omits_copper(monkeypatch):
-    monkeypatch.setenv("DISCORD_GOLD_EMOJI_ID", "123")
-    monkeypatch.setenv("DISCORD_SILVER_EMOJI_ID", "456")
-    coins = CoinIcons.from_env()
-    assert format_price(123456, coins) == "**12g** <:ah_gold:123> **34s** <:ah_silver:456>"
-    assert format_price(15, COINS) == "**<1s** ⚪"
-    assert format_price(0, COINS) == "**0s** ⚪"
-    assert money_parts(123456) == [("12", "g", "#e8bd55"), ("34", "s", "#c0c4ca")]
+def test_price_format_uses_letters_for_all_three_denominations():
+    assert money_text(123456) == "12g 34s 56c"
+    assert money_text(10_001) == "1g 1c"
+    assert money_text(15) == "15c"
+    assert money_text(0) == "0c"
+    assert money_parts(123456) == [
+        ("12", "g", "#e8bd55"),
+        ("34", "s", "#c0c4ca"),
+        ("56", "c", "#d08a52"),
+    ]
 
 
 def test_trend_needs_two_asks_and_handles_flat_prices():
@@ -86,32 +86,33 @@ def test_snapshot_stats_use_inferred_sales_from_the_last_day():
     assert history.trading.average_paid == 28
     assert history.trading.activity(history.listed, history.auctions) == "Active"
     assert sales_lines(history) == (
-        "5 sold in 24h (inferred) · avg <1s",
+        "5 sold in 24h (inferred) · avg 28c",
         "6 units listed (<1 day of supply)",
     )
 
 
 def test_prices_use_the_same_quote_card_with_or_without_the_chart():
+    assert font(17).layout_engine == ImageFont.Layout.BASIC
     history = MarketClient._parse_history(HISTORY)
     market = SimpleNamespace(
         history=AsyncMock(return_value=history), item_icon=AsyncMock(return_value=None)
     )
     summary = PriceRequest("2589", 24, 4, "summary", False)
-    message, image = asyncio.run(make_price_reply(summary, market, COINS))
+    message, image = asyncio.run(make_price_reply(summary, market))
     embed = message["embeds"][0]
     assert embed["image"]["url"] == "attachment://price.png"
     assert embed["color"] == RED
-    assert "24h trend: −<1s (−24.2%)" in image.description
-    assert "Estimated cost · 4 units: 1s" in image.description
+    assert "24h trend: −8c (−24.2%)" in image.description
+    assert "Estimated cost · 4 units: 1s 8c" in image.description
     assert message["components"][0]["components"][0]["url"].endswith("/m/eu-2-113/2589")
     with Image.open(BytesIO(image.data)) as png:
         assert png.size == (820, 179)
 
     request = replace(summary, period=DEFAULT_PERIOD, view="chart")
-    message, image = asyncio.run(make_price_reply(request, market, COINS))
+    message, image = asyncio.run(make_price_reply(request, market))
     embed = message["embeds"][0]
     assert embed["image"]["url"] == "attachment://price.png"
-    assert "7d trend: +<1s (+25.0%)" in image.description
+    assert "7d trend: +5c (+25.0%)" in image.description
     assert embed["color"] == GREEN
     with Image.open(BytesIO(image.data)) as png:
         assert png.format == "PNG"
@@ -126,12 +127,12 @@ def test_render_failure_still_returns_a_readable_discord_embed(monkeypatch):
     request = PriceRequest("2589", 24, 4, "summary", False)
     render = Mock(side_effect=RuntimeError("test render failure"))
     monkeypatch.setattr("auction_bot.pricing.render_price_card", render)
-    message, image = asyncio.run(make_price_reply(request, market, COINS))
+    message, image = asyncio.run(make_price_reply(request, market))
     embed = message["embeds"][0]
     assert image is None
     assert embed["title"] == "Linen Cloth"
-    assert embed["fields"][0]["value"] == "**<1s** ⚪"
-    assert embed["fields"][3]["value"].startswith("**1s**")
+    assert embed["fields"][0]["value"] == "25c"
+    assert embed["fields"][3]["value"].startswith("1s 8c")
 
 
 def test_discord_edit_serializes_binary_and_mentions():
