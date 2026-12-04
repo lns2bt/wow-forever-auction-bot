@@ -10,7 +10,9 @@ from fastapi.testclient import TestClient
 from nacl.signing import SigningKey
 
 import app as service
+from auction_bot.admin_store import Access, StoreUnavailable, defaults
 from auction_bot.commands import PriceRequest, price_controls
+from auction_bot.discord_http import configured_guilds
 from auction_bot.market import ItemMatch
 
 ENDPOINT = "/api/interactions"
@@ -23,6 +25,14 @@ def key(monkeypatch):
     monkeypatch.setenv("DISCORD_APPLICATION_ID", "100")
     monkeypatch.setenv("DISCORD_GUILD_ID", "200")
     monkeypatch.setenv("DISCORD_CHANNEL_ID", "300")
+    monkeypatch.delenv("DISCORD_GUILDS", raising=False)
+    for setting in (
+        "UPSTASH_REDIS_REST_URL",
+        "UPSTASH_REDIS_REST_TOKEN",
+        "KV_REST_API_URL",
+        "KV_REST_API_TOKEN",
+    ):
+        monkeypatch.delenv(setting, raising=False)
     monkeypatch.delenv("VERCEL", raising=False)
     return signing_key
 
@@ -82,6 +92,74 @@ def test_channel_restriction_after_signature_verification(key):
         assert reply["type"] == 4
         assert reply["data"]["flags"] == 64
         assert "<#300>" in reply["data"]["content"]
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["{}", "[]", "invalid", '{"200": 300}', '{"200": "*"}', '{"bad": null}'],
+)
+def test_invalid_multi_server_config_does_not_fall_back_to_legacy_settings(key, monkeypatch, value):
+    monkeypatch.setenv("DISCORD_GUILDS", value)
+    with pytest.raises(ValueError, match="DISCORD_GUILDS"):
+        configured_guilds()
+
+
+def test_multiple_servers_have_independent_channel_restrictions(key, monkeypatch):
+    monkeypatch.setenv("DISCORD_GUILDS", '{"201":null,"202":"302"}')
+    complete = AsyncMock()
+    monkeypatch.setattr(service, "complete_price", complete)
+
+    with TestClient(service.app) as client:
+        unrestricted = price_payload(channel_id="999")
+        unrestricted["guild_id"] = "201"
+        assert client.post(ENDPOINT, **signed(key, unrestricted)).json()["type"] == 5
+
+        restricted = {**unrestricted, "guild_id": "202"}
+        reply = client.post(ENDPOINT, **signed(key, restricted)).json()
+        assert reply["type"] == 4 and "<#302>" in reply["data"]["content"]
+
+        thread = {**restricted, "channel": {"id": "999", "parent_id": "302"}}
+        assert client.post(ENDPOINT, **signed(key, thread)).json()["type"] == 5
+
+        legacy = price_payload()
+        reply = client.post(ENDPOINT, **signed(key, legacy)).json()
+        assert reply["type"] == 4 and "not enabled" in reply["data"]["content"]
+
+    assert complete.await_count == 2
+
+
+def test_autocomplete_and_buttons_use_the_same_server_rules(key, monkeypatch):
+    monkeypatch.setenv("DISCORD_GUILDS", '{"200":"300","201":"301"}')
+    search = AsyncMock(return_value=[ItemMatch(2589, "Linen Cloth")])
+    complete = AsyncMock()
+    monkeypatch.setattr(service, "complete_price", complete)
+
+    with TestClient(service.app) as client:
+        service.app.state.market = SimpleNamespace(search=search)
+        autocomplete = price_payload(channel_id="301", interaction_type=4)
+        autocomplete["guild_id"] = "201"
+        autocomplete["data"]["options"][0]["focused"] = True
+        allowed = client.post(ENDPOINT, **signed(key, autocomplete)).json()
+        assert allowed["data"]["choices"][0]["value"] == "2589"
+
+        foreign_channel = {**autocomplete, "guild_id": "200"}
+        assert client.post(ENDPOINT, **signed(key, foreign_channel)).json()["data"]["choices"] == []
+
+        button = {
+            **autocomplete,
+            "type": 3,
+            "data": {"component_type": 2, "custom_id": "price:v1:2589:168:0:chart"},
+            "message": {"flags": 0},
+        }
+        assert client.post(ENDPOINT, **signed(key, button)).json() == {
+            "type": 5,
+            "data": {"flags": 64},
+        }
+        disabled = {**button, "guild_id": "999"}
+        assert client.post(ENDPOINT, **signed(key, disabled)).json()["type"] == 4
+
+    search.assert_awaited_once()
+    complete.assert_awaited_once()
 
 
 def test_autocomplete_replies_with_ids_and_allows_threads(key):
@@ -227,3 +305,69 @@ def test_old_public_detail_button_still_opens_a_private_preview(key, monkeypatch
         reply = client.post(ENDPOINT, **signed(key, payload)).json()
     assert reply == {"type": 5, "data": {"flags": 64}}
     assert complete.await_args.args[0].view == "details"
+
+
+def test_admin_writes_require_manage_server_even_when_the_bot_is_installed(key):
+    payload = price_payload(channel_id="999")
+    payload["data"] = {
+        "name": "ah-admin",
+        "options": [
+            {
+                "name": "limit",
+                "options": [
+                    {"name": "scope", "value": "server"},
+                    {"name": "period", "value": 14400},
+                ],
+            },
+        ],
+    }
+    payload["member"] = {"permissions": "0"}
+    store = SimpleNamespace(update=AsyncMock(), settings=AsyncMock(return_value=defaults("300")))
+
+    with TestClient(service.app) as client:
+        service.app.state.admin_store = store
+        reply = client.post(ENDPOINT, **signed(key, payload)).json()
+        assert reply["data"]["flags"] == 64 and "Manage Server" in reply["data"]["content"]
+        store.update.assert_not_awaited()
+
+        payload["member"]["permissions"] = "32"
+        reply = client.post(ENDPOINT, **signed(key, payload)).json()
+        assert reply["data"]["flags"] == 64 and "**4h**" in reply["data"]["content"]
+        store.update.assert_awaited_once_with("200", {"server_window": "14400"})
+
+        payload["data"]["options"] = [{"name": "status"}]
+        reply = client.post(ENDPOINT, **signed(key, payload)).json()
+        assert "AH channel: <#300>" in reply["data"]["content"]
+
+
+def test_public_ah_private_outside_and_exhausted_quota(key, monkeypatch):
+    complete = AsyncMock()
+    monkeypatch.setattr(service, "complete_price", complete)
+
+    with TestClient(service.app) as client:
+        access = AsyncMock(return_value=Access("ah", "300", 6, 3600, 0))
+        service.app.state.admin_store = SimpleNamespace(access=access)
+        payload = price_payload()
+        payload["member"] = {"permissions": "0"}
+
+        reply = client.post(ENDPOINT, **signed(key, payload)).json()
+        assert reply == {"type": 5, "data": {"flags": 0}}
+        assert access.await_args.kwargs == {"consume": True, "manager": False}
+
+        access.return_value = Access("server", "300", 2, 3600, 0)
+        reply = client.post(ENDPOINT, **signed(key, payload)).json()
+        assert reply == {"type": 5, "data": {"flags": 64}}
+        assert complete.await_args.args[0].private
+
+        complete.reset_mock()
+        access.return_value = Access("server", "300", 2, 3600, 12345)
+        reply = client.post(ENDPOINT, **signed(key, payload)).json()
+        assert reply["data"]["flags"] == 64 and "<t:12345:R>" in reply["data"]["content"]
+        complete.assert_not_awaited()
+
+        access.side_effect = StoreUnavailable("test failure")
+        reply = client.post(ENDPOINT, **signed(key, payload)).json()
+        assert (
+            reply["data"]["flags"] == 64 and "temporarily unavailable" in reply["data"]["content"]
+        )
+        complete.assert_not_awaited()

@@ -30,6 +30,23 @@ Select **Explore** on a shared reply to open a private preview. In that preview,
 
 Prices are per unit unless a total is shown. The order book exposes up to 60 price levels; if they cannot cover the requested quantity, the bot reports the shortfall instead of extrapolating. These are listing prices at the source snapshot, not sale prices or guaranteed fills.
 
+## Server administration
+
+With Redis connected, members with **Manage Server** can configure the bot from Discord. Admin replies are private and changes take effect immediately on the current server.
+
+| Command | What it does |
+|---|---|
+| `/ah-admin status` | Show the AH channel, both quotas, and the exemption role. |
+| `/ah-admin channel channel:#auction-house` | Set the AH channel and include its threads. `/price` is public there by default. |
+| `/ah-admin limit scope:AH channel requests:8 period:4h` | Set the quota per member in the AH channel and its threads. |
+| `/ah-admin limit scope:Rest of server requests:2 period:30m` | Set a separate per-member quota shared across other channels. Update either the number or the period on its own if desired. |
+| `/ah-admin outside mode:Private replies` | Make `/price` private outside the AH channel, or choose **Disabled** to allow it only there. |
+| `/ah-admin exempt role:@Raid Leads` | Exempt a role from quotas; run without a role to clear the exemption. Members with **Manage Server** are always exempt. |
+
+The default rolling quotas are **6 requests per hour** in the AH channel and **2 per hour** elsewhere. Both windows can be **30m**, **1h**, **4h**, or **24h**. Each submitted `/price` attempt that passes the quota check counts, even if the lookup has no result. Autocomplete, **Explore**, and **Market details** do not count. A limit reply shows when the next request can be made. Recent accepted requests still count after a quota or period change.
+
+If a deployment already restricts a server to one channel through its environment settings, that channel is the initial AH channel and the bot starts in **Disabled** mode elsewhere. With no seeded channel, `/price` is private everywhere until an AH channel is set. Use `/ah-admin status` to see the current mode.
+
 ## Deploy to Vercel
 
 1. **Create a test Discord application.** In the [Developer Portal](https://discord.com/developers/applications), copy the **Application ID** and **Public Key** from **General Information**. In Discord, enable **Developer Mode** under **Settings → Advanced**, then copy the test **Server ID** and optionally the auction **Channel ID**.
@@ -40,20 +57,35 @@ Prices are per unit unless a total is shown. The order book exposes up to 60 pri
    |---|---|---|
    | `DISCORD_APPLICATION_ID` | Yes | Application ID from the Discord Developer Portal. |
    | `DISCORD_PUBLIC_KEY` | Yes | Public Key from the same application. |
-   | `DISCORD_GUILD_ID` | Yes | Server ID where `/price` is allowed. |
-   | `DISCORD_CHANNEL_ID` | No | Restrict `/price` to this channel and its threads. |
+   | `DISCORD_GUILD_ID` | For one server | Server ID where `/price` is allowed. |
+   | `DISCORD_CHANNEL_ID` | No | For one server, restrict `/price` to this channel and its threads. |
+   | `DISCORD_GUILDS` | For multiple servers | A JSON object with one entry per allowed server. Takes precedence over both single-server settings. |
 
 4. **Connect Discord to the deployment.** Under **General Information**, set **Interactions Endpoint URL** to `https://YOUR-PROJECT.vercel.app/api/interactions`. Use the production URL; the endpoint must be reachable by Discord without a Vercel login. Discord will verify it with a signed ping.
-5. **Register the command.** Locally, copy `.env.example` to `.env`. Fill in `DISCORD_APPLICATION_ID`, `DISCORD_GUILD_ID`, and `DISCORD_TOKEN` (from the application's **Bot** settings). With [uv](https://docs.astral.sh/uv/) installed, run:
+5. **Register the command.** Locally, copy `.env.example` to `.env`. Fill in `DISCORD_APPLICATION_ID`, `DISCORD_TOKEN` (from the application's **Bot** settings), and the same server configuration as the deployment. With [uv](https://docs.astral.sh/uv/) installed, run:
 
    ```sh
    uv run --locked --env-file .env python -m auction_bot.register
    ```
 
-   This creates or updates `/price` in that server. The token is only used for registration; the deployed handler does not need it. Re-run the command when the slash-command options change.
+   This creates or updates `/price` and `/ah-admin` in each configured server. The token is only used for registration; the deployed handler does not need it. Re-run the command when the slash-command options change.
 6. **Try the test server.** Use `/price item:Linen Cloth` and `/price item:2589 quantity:20 private:True`. The app can answer commands even if its Discord presence shows as offline.
 
-For a separate production server, use a separate Discord application and deployment, so editing the test application's endpoint cannot interrupt your guild.
+### Add another Discord server
+
+Install the same Discord application on the new server. Set `DISCORD_GUILDS` in Vercel and locally to include both servers. Use quoted Discord IDs and `null` for no initial AH channel. Without Redis, a channel ID restricts commands, autocomplete, and buttons to that channel and its threads. With Redis, it sets the initial AH channel and enables channel-only mode until changed in Discord.
+
+```json
+{"111111111111111111": null, "222222222222222222": "333333333333333333"}
+```
+
+In `.env`, put the JSON on one line and wrap it in single quotes. Redeploy after updating Vercel's environment variables. Register the commands on the new server with `uv run --locked --env-file .env python -m auction_bot.register --guild-id <server-id>`. Both servers use the same endpoint and market. Use a separate Discord application and deployment if you need to test changes without affecting the other server.
+
+### Enable admin commands and quotas
+
+Connect an [Upstash Redis](https://vercel.com/marketplace/upstash/upstash-kv) database to the Vercel project. If you connect it manually, set `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` (a write token) in the deployment. The Vercel Marketplace names `KV_REST_API_URL` and `KV_REST_API_TOKEN` also work. Redeploy, re-run command registration if upgrading, then use `/ah-admin channel` and `/ah-admin status`.
+
+Redis stores settings per application and Discord server. Quota checks and writes run atomically across Vercel instances; accepted-request records expire after 24 hours. Without Redis the bot uses its environment-based channel restrictions and no quotas. If a configured Redis connection is temporarily unavailable, the bot returns a private retry message instead of bypassing quotas.
 
 ## Development
 
