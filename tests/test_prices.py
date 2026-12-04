@@ -15,15 +15,24 @@ from auction_bot.market import CATALOG_PATH, HOUR_MS, MarketClient
 from auction_bot.pricing import (
     GREEN,
     RED,
+    colored_price,
     estimate_cost,
     make_price_reply,
     price_trend,
 )
 
 SNAPSHOT = 1796339923000
+ICON = "https://render.worldofwarcraft.com/forever-us/icons/56/132889.jpg"
 HISTORY = {
     "house": {"snapshot": SNAPSHOT},
-    "item": {"id": 2589, "name": "Linen Cloth", "q": "COMMON", "sub": "Cloth", "sell": 13},
+    "item": {
+        "id": 2589,
+        "name": "Linen Cloth",
+        "q": "COMMON",
+        "sub": "Cloth",
+        "sell": 13,
+        "icon": ICON,
+    },
     "series": {
         "t": [SNAPSHOT - 80 * HOUR_MS, SNAPSHOT - HOUR_MS, SNAPSHOT],
         "ask": [20, 33, 25],
@@ -60,6 +69,9 @@ def test_price_format_uses_letters_for_all_three_denominations():
         ("34", "s", "#c0c4ca"),
         ("56", "c", "#d08a52"),
     ]
+    assert colored_price(123456) == (
+        "```ansi\n\x1b[33m12g\x1b[0m \x1b[37m34s\x1b[0m \x1b[38;2;208;138;82m56c\x1b[0m\n```"
+    )
 
 
 def test_trend_needs_two_asks_and_handles_flat_prices():
@@ -104,7 +116,10 @@ def test_prices_use_the_same_quote_card_with_or_without_the_chart():
     assert embed["color"] == RED
     assert embed["title"] == "Linen Cloth"
     assert embed["url"] == "https://auctionhouse.tk.gg/m/eu-2-113/2589"
-    assert embed["description"] == "**Lowest ask per unit:** 25c\n**24h trend:** 🔴 **Down 24.2%**"
+    assert embed["thumbnail"]["url"] == ICON
+    assert embed["description"] == (
+        f"**Lowest ask per unit:**\n{colored_price(25)}\n**24h trend:** 🔴 **Down 24.2%**"
+    )
     assert "24h trend: −8c (−24.2%)" in image.description
     assert "Estimated cost · 4 units: 1s 8c" in image.description
     with Image.open(BytesIO(image.data)) as png:
@@ -116,7 +131,10 @@ def test_prices_use_the_same_quote_card_with_or_without_the_chart():
     assert embed["image"]["url"] == "attachment://price.png"
     assert embed["title"] == "Linen Cloth"
     assert embed["url"].endswith("/m/eu-2-113/2589")
-    assert embed["description"] == "**Lowest ask per unit:** 25c\n**7d trend:** 🟢 **Up 25.0%**"
+    assert embed["thumbnail"]["url"] == ICON
+    assert embed["description"] == (
+        f"**Lowest ask per unit:**\n{colored_price(25)}\n**7d trend:** 🟢 **Up 25.0%**"
+    )
     assert "7d trend: +5c (+25.0%)" in image.description
     assert embed["color"] == GREEN
     with Image.open(BytesIO(image.data)) as png:
@@ -136,7 +154,10 @@ def test_render_failure_still_returns_a_readable_discord_embed(monkeypatch):
     embed = message["embeds"][0]
     assert image is None
     assert embed["title"] == "Linen Cloth"
-    assert embed["description"].startswith("**Lowest ask per unit:** 25c\n**24h trend:**")
+    assert embed["thumbnail"]["url"] == ICON
+    assert embed["description"].startswith(
+        f"**Lowest ask per unit:**\n{colored_price(25)}\n**24h trend:**"
+    )
     assert embed["fields"][-1]["value"].startswith("1s 8c")
 
 
