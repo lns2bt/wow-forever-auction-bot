@@ -102,9 +102,11 @@ def test_prices_use_the_same_quote_card_with_or_without_the_chart():
     embed = message["embeds"][0]
     assert embed["image"]["url"] == "attachment://price.png"
     assert embed["color"] == RED
+    assert embed["title"] == "Linen Cloth"
+    assert embed["url"] == "https://auctionhouse.tk.gg/m/eu-2-113/2589"
+    assert embed["description"] == "**Lowest ask per unit:** 25c\n**24h trend:** 🔴 **Down 24.2%**"
     assert "24h trend: −8c (−24.2%)" in image.description
     assert "Estimated cost · 4 units: 1s 8c" in image.description
-    assert message["components"][0]["components"][0]["url"].endswith("/m/eu-2-113/2589")
     with Image.open(BytesIO(image.data)) as png:
         assert png.size == (820, 179)
 
@@ -112,6 +114,9 @@ def test_prices_use_the_same_quote_card_with_or_without_the_chart():
     message, image = asyncio.run(make_price_reply(request, market))
     embed = message["embeds"][0]
     assert embed["image"]["url"] == "attachment://price.png"
+    assert embed["title"] == "Linen Cloth"
+    assert embed["url"].endswith("/m/eu-2-113/2589")
+    assert embed["description"] == "**Lowest ask per unit:** 25c\n**7d trend:** 🟢 **Up 25.0%**"
     assert "7d trend: +5c (+25.0%)" in image.description
     assert embed["color"] == GREEN
     with Image.open(BytesIO(image.data)) as png:
@@ -131,8 +136,8 @@ def test_render_failure_still_returns_a_readable_discord_embed(monkeypatch):
     embed = message["embeds"][0]
     assert image is None
     assert embed["title"] == "Linen Cloth"
-    assert embed["fields"][0]["value"] == "25c"
-    assert embed["fields"][3]["value"].startswith("1s 8c")
+    assert embed["description"].startswith("**Lowest ask per unit:** 25c\n**24h trend:**")
+    assert embed["fields"][-1]["value"].startswith("1s 8c")
 
 
 def test_discord_edit_serializes_binary_and_mentions():

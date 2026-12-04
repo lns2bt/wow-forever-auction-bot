@@ -78,7 +78,6 @@ async def make_price_reply(
     cutoff = history.snapshot - request.period * HOUR_MS
     points = [(time, ask) for time, ask in history.points if cutoff <= time <= history.snapshot]
     asks = [ask for _, ask in points if ask is not None]
-    embed = price_embed(history, request, asks)
     estimate = (
         f"Estimated cost · {request.quantity:,} units: {estimate_cost(history, request.quantity)}"
         if request.quantity is not None
@@ -98,8 +97,10 @@ async def make_price_reply(
         )
     except Exception:
         log.exception("Could not render the price card for item %s", item_id)
+        embed = price_embed(history, request, asks, with_image=False)
         return {"embeds": [embed]}, None
 
+    embed = price_embed(history, request, asks, with_image=True)
     details = [
         embed["title"],
         item_details(history.item),
@@ -113,31 +114,46 @@ async def make_price_reply(
         details.append(f"Ask range: {money_text(min(asks))} – {money_text(max(asks))}")
     if estimate:
         details.append(estimate)
-    image_embed = {key: embed[key] for key in ("color", "timestamp", "footer")}
-    image_embed["image"] = {"url": "attachment://price.png"}
-    link = {"type": 2, "style": 5, "label": "Open in Auction House", "url": embed["url"]}
-    message = {"embeds": [image_embed], "components": [{"type": 1, "components": [link]}]}
-    return message, ReplyImage(data, ". ".join(part for part in details if part))
+    return {"embeds": [embed]}, ReplyImage(data, ". ".join(part for part in details if part))
 
 
-def price_embed(history: ItemHistory, request: PriceRequest, asks: list[int]) -> dict:
+def price_embed(
+    history: ItemHistory, request: PriceRequest, asks: list[int], *, with_image: bool
+) -> dict:
     item = history.item
     item_id = item["id"]
-    quality = item.get("q")
-    kind = item.get("sub") or item.get("cls")
-    details = [quality.title() if quality else None, kind, f"ID {item_id}"]
-
     if history.ask is not None:
         latest = money_text(history.ask)
     elif history.listed == 0:
         latest = "Not listed"
     else:
         latest = "Unavailable"
-    fields = [{"name": "Lowest ask per unit", "value": latest, "inline": True}]
-    if history.listed is not None:
-        fields.append({"name": "Units listed", "value": f"{history.listed:,}", "inline": True})
 
     label = PERIODS[request.period]
+    trend, color = price_trend(asks)
+    embed = {
+        "title": item.get("name") or f"Item #{item_id}",
+        "url": f"{ORIGIN}/m/{MARKET_KEY}/{item_id}",
+        "description": (
+            f"**Lowest ask per unit:** {latest}\n**{label} trend:** {trend or 'Not enough data'}"
+        ),
+        "color": color,
+        "timestamp": datetime.fromtimestamp(history.snapshot / 1000, UTC).isoformat(),
+        "footer": {"text": f"{MARKET_NAME} · auctionhouse.tk.gg · Snapshot"},
+    }
+    if with_image:
+        embed["image"] = {"url": "attachment://price.png"}
+        return embed
+
+    details = item_details(item)
+    if details:
+        embed["description"] += f"\n{details}"
+    if item.get("icon"):
+        embed["thumbnail"] = {"url": item["icon"]}
+
+    fields = []
+    if history.listed is not None:
+        fields.append({"name": "Units listed", "value": f"{history.listed:,}", "inline": True})
     if asks:
         low, high = money_text(min(asks)), money_text(max(asks))
         price_range = low if low == high else f"{low} – {high}"
@@ -155,22 +171,7 @@ def price_embed(history: ItemHistory, request: PriceRequest, asks: list[int]) ->
             }
         )
 
-    description = " · ".join(detail for detail in details if detail)
-    trend, color = price_trend(asks)
-    if trend:
-        description += f"\n{trend} · {label} trend"
-
-    embed = {
-        "title": item.get("name") or f"Item #{item_id}",
-        "url": f"{ORIGIN}/m/{MARKET_KEY}/{item_id}",
-        "description": description,
-        "color": color,
-        "timestamp": datetime.fromtimestamp(history.snapshot / 1000, UTC).isoformat(),
-        "footer": {"text": f"{MARKET_NAME} · auctionhouse.tk.gg · Snapshot"},
-        "fields": fields,
-    }
-    if item.get("icon"):
-        embed["thumbnail"] = {"url": item["icon"]}
+    embed["fields"] = fields
     return embed
 
 
