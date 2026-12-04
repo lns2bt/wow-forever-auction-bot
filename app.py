@@ -1,17 +1,19 @@
 import asyncio
 import json
+import logging
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 import aiohttp
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
-from vercel.cache import AsyncRuntimeCache
+from vercel.cache import AsyncRuntimeCache, RuntimeCacheError
 
 from auction_bot.commands import PriceRequest
-from auction_bot.discord_http import EPHEMERAL, DiscordConfig, private_reply
+from auction_bot.discord_http import EPHEMERAL, DiscordConfig, parse_discord_id, private_reply
 from auction_bot.market import MarketClient, MarketError
 from auction_bot.pricing import complete_price
+from auction_bot.quota import PRICE_LIMIT, PriceQuota
 
 PING = 1
 APPLICATION_COMMAND = 2
@@ -21,6 +23,8 @@ DEFERRED_REPLY = 5
 DEFERRED_UPDATE = 6
 AUTOCOMPLETE_RESULT = 8
 CATALOG_DEADLINE = 1.6
+
+log = logging.getLogger(__name__)
 
 
 @asynccontextmanager
@@ -32,6 +36,7 @@ async def lifespan(app: FastAPI):
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=8)) as session:
         app.state.session = session
         app.state.market = MarketClient(session, cache)
+        app.state.price_quota = PriceQuota(cache)
         yield
 
 
@@ -69,7 +74,9 @@ async def interactions(request: Request, background: BackgroundTasks) -> dict:
     if payload.get("application_id") != config.application_id:
         raise HTTPException(403, "Unexpected application.")
 
-    allowed = payload.get("guild_id") == config.guild_id and config.allows_channel(payload)
+    guild_id = payload.get("guild_id")
+    allowed_guild = isinstance(guild_id, str) and guild_id in config.guild_channels
+    allowed = allowed_guild and config.allows_channel(guild_id, payload)
     data = payload.get("data") or {}
     options = data.get("options", [])
     if interaction_type == AUTOCOMPLETE:
@@ -78,10 +85,10 @@ async def interactions(request: Request, background: BackgroundTasks) -> dict:
             choices = await price_choices(options, state.market, background)
         return {"type": AUTOCOMPLETE_RESULT, "data": {"choices": choices}}
 
-    if payload.get("guild_id") != config.guild_id:
-        return private_reply("`/price` is only available in the configured server.")
+    if not allowed_guild:
+        return private_reply("`/price` is not enabled on this server.")
     if not allowed:
-        return private_reply(f"Use `/price` in <#{config.channel_id}>.")
+        return private_reply(f"Use `/price` in <#{config.guild_channels[guild_id]}>.")
     if interaction_type == APPLICATION_COMMAND and data.get("name") != "price":
         return private_reply("Unknown command.")
 
@@ -93,12 +100,28 @@ async def interactions(request: Request, background: BackgroundTasks) -> dict:
             price_request = PriceRequest.from_component(data)
         else:
             price_request = PriceRequest.from_options(options)
+            member_id = parse_discord_id(payload["member"]["user"]["id"], "Member ID")
+            interaction_id = parse_discord_id(payload["id"], "Interaction ID")
     except (KeyError, TypeError):
         return private_reply("Invalid command options.")
     except ValueError as exc:
         if interaction_type == MESSAGE_COMPONENT:
             return private_reply("This price control is unavailable. Run `/price` again.")
         return private_reply(str(exc))
+
+    if interaction_type == APPLICATION_COMMAND:
+        try:
+            retry_at = await state.price_quota.consume(
+                config.application_id, guild_id, member_id, interaction_id
+            )
+        except (RuntimeCacheError, TimeoutError) as exc:
+            log.warning("Price quota check failed: %s", type(exc).__name__)
+            return private_reply("Could not check the `/price` limit. Try again shortly.")
+        if retry_at is not None:
+            return private_reply(
+                f"You've reached the limit of {PRICE_LIMIT} `/price` requests per hour. "
+                f"Try again <t:{retry_at}:R>."
+            )
 
     # Starlette sends the ACK before running this task in the same function invocation.
     background.add_task(complete_price, price_request, state.market, state.session, config, token)

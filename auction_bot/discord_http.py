@@ -19,25 +19,55 @@ TIMESTAMP_DECIMAL = re.compile(r"[0-9]{1,12}")
 log = logging.getLogger(__name__)
 
 
-def discord_id(setting: str, *, optional: bool = False) -> str | None:
-    value = os.getenv(setting, "").strip()
-    if optional and not value:
-        return None
+def parse_discord_id(value: object, label: str) -> str:
     if (
-        not value.isascii()
+        not isinstance(value, str)
+        or not value.isascii()
         or not value.isdecimal()
         or len(value) > 20
         or not 1 <= int(value) < 2**64
     ):
-        raise ValueError(f"Set {setting} to a valid Discord ID.")
+        raise ValueError(f"{label} must be a valid Discord ID.")
     return str(int(value))
+
+
+def discord_id(setting: str) -> str:
+    return parse_discord_id(os.getenv(setting, "").strip(), setting)
+
+
+def configured_guilds() -> dict[str, str | None]:
+    value = os.getenv("DISCORD_GUILDS", "").strip()
+    if not value:
+        channel = os.getenv("DISCORD_CHANNEL_ID", "").strip()
+        return {
+            discord_id("DISCORD_GUILD_ID"): (
+                parse_discord_id(channel, "DISCORD_CHANNEL_ID") if channel else None
+            )
+        }
+
+    try:
+        guilds = json.loads(value)
+    except ValueError as exc:
+        raise ValueError(
+            "Set DISCORD_GUILDS to a JSON object of server IDs and channel IDs."
+        ) from exc
+    if not isinstance(guilds, dict) or not guilds:
+        raise ValueError("DISCORD_GUILDS must be a non-empty JSON object.")
+
+    return {
+        parse_discord_id(guild, "Each DISCORD_GUILDS server ID"): (
+            parse_discord_id(channel, "Each DISCORD_GUILDS channel ID")
+            if channel is not None
+            else None
+        )
+        for guild, channel in guilds.items()
+    }
 
 
 @dataclass(frozen=True)
 class DiscordConfig:
     application_id: str
-    guild_id: str
-    channel_id: str | None
+    guild_channels: dict[str, str | None]
     verify_key: VerifyKey
 
     @classmethod
@@ -54,8 +84,7 @@ class DiscordConfig:
 
         return cls(
             application_id=discord_id("DISCORD_APPLICATION_ID"),
-            guild_id=discord_id("DISCORD_GUILD_ID"),
-            channel_id=discord_id("DISCORD_CHANNEL_ID", optional=True),
+            guild_channels=configured_guilds(),
             verify_key=verify_key,
         )
 
@@ -71,11 +100,12 @@ class DiscordConfig:
             return False
         return True
 
-    def allows_channel(self, payload: dict) -> bool:
-        if self.channel_id is None:
+    def allows_channel(self, guild_id: str, payload: dict) -> bool:
+        channel_id = self.guild_channels[guild_id]
+        if channel_id is None:
             return True
         channel = payload.get("channel") or {}
-        return self.channel_id in (
+        return channel_id in (
             payload.get("channel_id"),
             channel.get("id"),
             channel.get("parent_id"),

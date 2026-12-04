@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from nacl.signing import SigningKey
 
 import app as service
+from auction_bot import quota
 from auction_bot.commands import PriceRequest, price_controls
 from auction_bot.market import ItemMatch
 
@@ -23,6 +24,7 @@ def key(monkeypatch):
     monkeypatch.setenv("DISCORD_APPLICATION_ID", "100")
     monkeypatch.setenv("DISCORD_GUILD_ID", "200")
     monkeypatch.setenv("DISCORD_CHANNEL_ID", "300")
+    monkeypatch.delenv("DISCORD_GUILDS", raising=False)
     monkeypatch.delenv("VERCEL", raising=False)
     return signing_key
 
@@ -40,9 +42,11 @@ def signed(key, payload, *, age=0):
 def price_payload(*, channel_id="300", interaction_type=2):
     return {
         "type": interaction_type,
+        "id": "400",
         "application_id": "100",
         "guild_id": "200",
         "channel_id": channel_id,
+        "member": {"user": {"id": "500"}, "permissions": "0"},
         "token": "test-interaction",
         "data": {"name": "price", "options": [{"name": "item", "value": "2589"}]},
     }
@@ -227,3 +231,70 @@ def test_old_public_detail_button_still_opens_a_private_preview(key, monkeypatch
         reply = client.post(ENDPOINT, **signed(key, payload)).json()
     assert reply == {"type": 5, "data": {"flags": 64}}
     assert complete.await_args.args[0].view == "details"
+
+
+def test_price_quota_is_shared_across_channels_but_not_members_or_servers(key, monkeypatch):
+    monkeypatch.setenv("DISCORD_GUILDS", '{"200":null,"201":null}')
+    now = 10_000
+    monkeypatch.setattr(quota, "time", lambda: now)
+    complete = AsyncMock()
+    monkeypatch.setattr(service, "complete_price", complete)
+
+    with TestClient(service.app) as client:
+
+        def submit(payload):
+            return client.post(ENDPOINT, **signed(key, payload)).json()
+
+        payload = price_payload()
+        for request_id in range(400, 406):
+            payload["id"] = str(request_id)
+            assert submit(payload) == {"type": 5, "data": {"flags": 0}}
+        assert submit(payload)["type"] == 5  # A redelivery doesn't use a new slot.
+        payload["id"] = "406"
+        payload["channel_id"] = "301"
+        reply = submit(payload)
+        assert reply["type"] == 4 and reply["data"]["flags"] == 64
+        assert "6 `/price` requests per hour" in reply["data"]["content"]
+        assert "<t:13600:R>" in reply["data"]["content"]
+        assert complete.await_count == 7
+
+        autocomplete = price_payload(interaction_type=4)
+        assert submit(autocomplete)["type"] == 8
+        explore = price_payload(interaction_type=3)
+        explore["data"] = {"component_type": 2, "custom_id": "price:v1:2589:168:0:details"}
+        assert submit(explore) == {"type": 5, "data": {"flags": 64}}
+
+        assert submit({**payload, "guild_id": "999"})["type"] == 4
+        assert submit({**payload, "guild_id": "201"})["type"] == 5
+        assert submit({**payload, "member": {"user": {"id": "501"}}})["type"] == 5
+
+        now += 3599
+        assert submit(payload)["type"] == 4
+        now += 1
+        assert submit(payload)["type"] == 5
+
+
+def test_price_quota_checks_concurrent_requests_and_shares_history(monkeypatch):
+    monkeypatch.setattr(quota, "time", lambda: 10_000)
+    entries = {}
+
+    async def get(key):
+        await asyncio.sleep(0)
+        return entries.get(key)
+
+    async def set_entry(key, value, options):
+        assert options == {"ttl": 3600}
+        await asyncio.sleep(0)
+        entries[key] = value.copy()
+
+    async def check():
+        cache = SimpleNamespace(get=get, set=set_entry)
+        first = quota.PriceQuota(cache)
+        result = await asyncio.gather(
+            *(first.consume("100", "200", "500", str(id_)) for id_ in range(400, 410))
+        )
+        assert result.count(None) == 6 and result.count(13_600) == 4
+        second = quota.PriceQuota(cache)
+        assert await second.consume("100", "200", "500", "410") == 13_600
+
+    asyncio.run(check())
